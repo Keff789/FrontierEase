@@ -1,0 +1,16 @@
+name: Feature request
+description: Propose a focused product improvement
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem and proposed outcome
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria and alternatives
+    validations:
+      required: true
