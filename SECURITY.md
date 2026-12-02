@@ -11,3 +11,9 @@ Default to read-only workspaces, explicit write permission and an allowlist of c
 Use official CLI authentication and secret references; never extract tokens or propagate the entire host environment. Local-only tasks must not fall back to external providers. Cloud data transfer requires explicit policy. No prompt or source logging by default. Keep results and private benchmark output outside the public repository.
 
 MVP is local stdio only. Remote access requires authentication, authorization, workspace policies and explicit approval. Do not expose private inference servers or credentials to public CI.
+
+## Provider transport and data handling
+
+Self-hosted describes operation, not network locality or trust. Distinguish loopback, private-network and hosted endpoints; apply explicit routing and workspace data policies to all. Verify TLS by default. Support a provider-scoped custom CA/PEM trust configuration and consider certificate pinning when enforceable by the actual HTTP client and agent runtime. An explicit development-only verification bypass may be offered per provider with a visible warning; never silently downgrade verification, apply a global bypass or transmit sensitive payloads over an unverified connection. First-use certificate fingerprints are not independent identity verification. If a delegated runtime cannot enforce the requested policy, fail closed and report that limitation.
+
+Keep real endpoints, credentials, private paths and raw diagnostic artifacts outside public Git, including history, issues and CI artifacts. Telemetry and free-text feedback are potentially sensitive and untrusted: validate, bound, redact and restrict access; use local storage and configurable retention/deletion. Disable raw prompt, response, reasoning and source capture by default. No automatic external reporting or code changes from feedback.
