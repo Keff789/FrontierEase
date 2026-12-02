@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repository-checks:
+    name: Repository checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check documentation and repository hygiene
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          from pathlib import Path
+          from urllib.parse import unquote, urlsplit
+
+          required = [
+              "README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md",
+              "CHANGELOG.md", "docs/architecture.md", "docs/roadmap.md",
+              "docs/evaluation.md", "docs/bootstrap.md", "docs/ci.md",
+          ]
+          errors = [f"Missing required file: {name}" for name in required
+                    if not Path(name).is_file()]
+          tracked = subprocess.check_output(
+              ["git", "ls-files", "-z", "--", "*.md"]
+          ).decode().split("\0")
+          for name in filter(None, tracked):
+              path = Path(name)
+              content = path.read_text(encoding="utf-8")
+              if re.search(r"^(<<<<<<< |>>>>>>> )", content, re.M):
+                  errors.append(f"{path}: unresolved merge marker")
+              # Lightweight relative-link check for bootstrap documentation.
+              content = re.sub(r"```.*?```", "", content, flags=re.S)
+              for target in re.findall(r"\[[^\]\n]+\]\(([^\s)]+)\)", content):
+                  parsed = urlsplit(target)
+                  if parsed.scheme or parsed.netloc or not parsed.path:
+                      continue
+                  link = unquote(parsed.path)
+                  dest = (Path(link.lstrip("/")) if link.startswith("/")
+                          else path.parent / link)
+                  if not dest.exists():
+                      errors.append(f"{path}: broken relative link {target}")
+          if errors:
+              raise SystemExit("\n".join(errors))
+          print("Bootstrap documentation checks passed; runtime tests not yet configured.")
+          PY
