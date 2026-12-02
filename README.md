@@ -19,6 +19,13 @@ Different models and agent runtimes excel at different tasks. InferSplice aims t
 
 ## Intended architecture
 
+![InferSplice architecture: MCP clients, orchestration, agent and model adapters, local and hosted inference, and the feedback loop](docs/assets/infersplice-architecture.png)
+
+*Conceptual overview of the intended architecture, including planned capabilities.*
+
+<details>
+<summary>Technical architecture diagram</summary>
+
 ```mermaid
 flowchart TD
     C["MCP clients: Claude Code, Codex, Grok Build, others"] --> M["InferSplice MCP interface"]
@@ -35,6 +42,10 @@ flowchart TD
     C -. "Task feedback" .-> T
     T -. "Evidence for future routing" .-> O
 ```
+
+</details>
+
+For the detailed design, see [Architecture and vision](docs/architecture.md).
 
 ## Getting started
 
