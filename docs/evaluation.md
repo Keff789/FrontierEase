@@ -1,6 +1,6 @@
 # Evaluation methodology
 
-Proposed protocol; no results measured yet.
+Proposed protocol; no comparative performance claims are established. Report local smoke tests as functional evidence, not proof of an orchestration advantage.
 
 ## Questions
 
@@ -20,6 +20,21 @@ Investigate Harbor, Terminal-Bench, SWE-bench and SWE-Team-Bench; verify current
 - Delegation success, timeout, cancellation, retry, fallback and security violation counts.
 - Input/output/reasoning/cache tokens separately where observable; report tokenizer limitations and missing values.
 - CPU/RAM, measured local energy when available; distinguish unavailable cloud energy and estimated costs.
+
+## Operational quality metrics
+
+Dogfooding complements controlled benchmarks; its heterogeneous tasks and changing configurations do not establish causal performance gains. Define one eligible delegation per task ID, count retries separately as attempts and report the time window, sample size, model/runtime revision and task category.
+
+- Feedback coverage: tasks with a completed caller evaluation / eligible terminal delegation tasks.
+- First-pass acceptance: tasks accepted without corrective rework / evaluated tasks. A partially accepted or rejected outcome is not first-pass acceptance.
+- Rework rate: evaluated tasks requiring corrective work / evaluated tasks with known rework status.
+- Technical delegation failure rate: terminal technical failures (including timeout) / terminal eligible tasks; show cancellations separately and report attempt-level failures even when recovered.
+- Fallback rate: eligible tasks using an alternative backend / eligible tasks with observed routing history.
+- Verified success rate: independently verified successful tasks / tasks with a completed independent verification. Also report verification coverage over eligible tasks and unresolved/unknown outcomes.
+- Rework time and tokens: separately observed or explicitly estimated corrective effort. Count preparation, delegation, retries, verification and correction in workflow totals where observable.
+- Net frontier-token savings: compare full workflow totals, including caller effort, against matched standalone baselines; if caller token use is inaccessible, report partial visibility rather than claiming savings.
+
+For all ratios report numerator, denominator and missing-data coverage; zero denominators are undefined. Never equate exit code zero or a model's success claim with verified task resolution. Avoid a single opaque quality score. Compare success rate and resource metrics jointly, including Pareto trade-offs when enough data exists. See [observability](observability.md) for collection and feedback semantics.
 
 ## Telemetry and reproducibility
 

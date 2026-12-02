@@ -10,6 +10,7 @@ After upstream selection, establish required jobs on each PR and push to main:
 - Static typing (Pyright or mypy).
 - Deterministic unit and integration tests, including actual MCP stdio handshake, tool discovery and invocation against mock backends.
 - Fault tests: cancellation, timeout, subprocess cleanup, workspace isolation, path traversal, secrets and data-routing policies.
+- Observability contract tests: task correlation, missing usage, recovered failures, feedback validation, metric denominators, redaction, retention and provider-scoped TLS defaults/exceptions. Verify no raw prompts or secrets leak into logs, reports or CI artifacts.
 - Test coverage report and agreed threshold for new core logic.
 - Reproducible package build and clean-environment installation/smoke test.
 - Dependency audit and static security checks; documented triage of findings.
