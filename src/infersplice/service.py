@@ -1,12 +1,17 @@
 """Transport-independent operations. All routing choices come from the operator configuration."""
 
 import asyncio
+import hashlib
+import json
 import os
+import re
+import secrets
 import shutil
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Required, TypedDict
 
@@ -51,6 +56,7 @@ class OperationArguments(TypedDict, total=False):
     confidential: bool
     required_capabilities: dict[str, RequirementInput]
     optional_capabilities: dict[str, RequirementInput]
+    session_handle: str
 
 
 class FeedbackArguments(TypedDict, total=False):
@@ -68,12 +74,25 @@ class IssueArguments(TypedDict, total=False):
     component: IssueComponent
 
 
+@dataclass(frozen=True)
+class _Continuation:
+    session_id: str
+    scope: str
+    expires_at: float
+
+
+_SESSION_LIMIT = 100
+_SESSION_TTL_SECONDS = 3600.0
+_SESSION_HANDLE = re.compile(r"[0-9a-f]{48}")
+
+
 class Service:
     def __init__(self, config: AppConfig, telemetry: TelemetryStore) -> None:
         self.config = config
         self.telemetry = telemetry
         self._active: Counter[str | tuple[str, str]] = Counter()
         self._workspaces: list[tuple[Path, bool]] = []
+        self._sessions: OrderedDict[str, _Continuation] = OrderedDict()
 
     def report_feedback(self, arguments: FeedbackArguments) -> dict[str, Any]:
         if arguments["dimension"] == "verifier_verdict":
@@ -262,6 +281,7 @@ class Service:
         error = None
         error_class = None
         capability_match: dict[str, Any] = {}
+        session_handle = None
         try:
             if os.environ.get("INFERSPLICE_DELEGATION_DEPTH", "0") != "0":
                 raise BackendError("recursive_delegation")
@@ -287,6 +307,8 @@ class Service:
                 output = result.text
                 agent_version = result.agent_version
                 metrics = TaskMetrics(**result.metrics)
+                if agent is not None and model is not None and agent.backend == "acp":
+                    session_handle = self._remember_session(result.session_id, args, agent, model)
             status = "completed"
             response: dict[str, Any] = {"ok": True, "result": output}
         except asyncio.CancelledError:
@@ -333,6 +355,8 @@ class Service:
             )
         if capability_match:
             response["capability_match"] = capability_match
+        if session_handle is not None:
+            response["session_handle"] = session_handle
         return {
             **response,
             "task_id": record.task_id,
@@ -352,6 +376,7 @@ class Service:
         if not agent or not agent.enabled:
             raise BackendError("agent_unavailable")
         workspace = cli.validate_workspace(args["workspace"], tuple(Path(p) for p in self.config.workspaces))
+        args["workspace"] = str(workspace)
         write = args.get("write", False)
         if write and not self.config.allow_write:
             raise BackendError("permission_denied")
@@ -375,9 +400,22 @@ class Service:
             timeout = min(timeout, endpoint.timeout_seconds)
         self._check_capabilities(args, "delegate", model, capability_match, agent)
         with self._slot(limits, workspace, write):
+            resume_session_id = self._claim_session(args, agent, model)
             started = time.perf_counter()
             try:
-                run = cli.run_agent(agent, args["prompt"], workspace, write, model, timeout, endpoint=endpoint)
+                if resume_session_id is None:
+                    run = cli.run_agent(agent, args["prompt"], workspace, write, model, timeout, endpoint=endpoint)
+                else:
+                    run = cli.run_agent(
+                        agent,
+                        args["prompt"],
+                        workspace,
+                        write,
+                        model,
+                        timeout,
+                        endpoint=endpoint,
+                        resume_session_id=resume_session_id,
+                    )
                 if agent.backend == "acp":
                     return await run
                 return await asyncio.wait_for(run, timeout)
@@ -393,3 +431,58 @@ class Service:
                         else TaskMetrics(backend_roundtrip_ms=(time.perf_counter() - started) * 1000)
                     ),
                 ) from None
+
+    def _session_scope(self, args: OperationArguments, agent: AgentConfig, model: ModelConfig) -> str:
+        data = {
+            "agent_id": args["agent"],
+            "model_id": args["model"],
+            "workspace": args["workspace"],
+            "write": args.get("write", False),
+            "agent": agent.model_dump(mode="json"),
+            "model": model.model_dump(mode="json"),
+            "provider": self.config.providers[model.provider].model_dump(mode="json"),
+        }
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
+
+    def _prune_sessions(self) -> None:
+        now = time.monotonic()
+        for handle, continuation in list(self._sessions.items()):
+            if continuation.expires_at <= now:
+                del self._sessions[handle]
+
+    def _claim_session(self, args: OperationArguments, agent: AgentConfig, model: ModelConfig) -> str | None:
+        if "session_handle" not in args:
+            return None
+        if agent.backend != "acp" or not agent.acp_session_continuation:
+            raise BackendError("acp_continuation_disabled")
+        handle = args["session_handle"]
+        if not isinstance(handle, str) or not _SESSION_HANDLE.fullmatch(handle):
+            raise BackendError("invalid_session_handle")
+        self._prune_sessions()
+        continuation = self._sessions.get(handle)
+        if continuation is None or continuation.scope != self._session_scope(args, agent, model):
+            raise BackendError("unknown_session_handle")
+        # Claim before the next await. A failed or cancelled turn can change the
+        # agent's conversation, so its handle is consumed rather than replayed.
+        del self._sessions[handle]
+        return continuation.session_id
+
+    def _remember_session(
+        self, session_id: str | None, args: OperationArguments, agent: AgentConfig, model: ModelConfig
+    ) -> str | None:
+        if not agent.acp_session_continuation or session_id is None:
+            return None
+        if not isinstance(session_id, str) or not 1 <= len(session_id.encode("utf-8")) <= 4096:
+            raise BackendError("acp_invalid_session")
+        if any(ord(char) < 32 for char in session_id):
+            raise BackendError("acp_invalid_session")
+        self._prune_sessions()
+        while len(self._sessions) >= _SESSION_LIMIT:
+            self._sessions.popitem(last=False)
+        handle = secrets.token_hex(24)
+        self._sessions[handle] = _Continuation(
+            session_id=session_id,
+            scope=self._session_scope(args, agent, model),
+            expires_at=time.monotonic() + _SESSION_TTL_SECONDS,
+        )
+        return handle

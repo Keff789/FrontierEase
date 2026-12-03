@@ -69,3 +69,15 @@ agents:
 #    acp_args: [acp]
 #    acp_executable_sha256: <64 lowercase hex characters>
 #    models: [local-acp-default]
+
+# For an authenticated external ACP agent, configure an explicit CLI provider
+# and model, set locality: external, and keep real paths and hosts in private
+# configuration. The caller must pass allow_external: true for each task.
+#    acp_profile:
+#      home: /absolute/path/to/dedicated-client-home
+#      support_directory: /absolute/path/to/readonly-launcher-support
+#    acp_egress_hosts: [agent-service.example.com]
+#    acp_session_continuation: false
+#    acp_allow_write: false
+#    acp_read_options: {} # Advertised ACP option IDs and values only.
+#    acp_write_options: {}

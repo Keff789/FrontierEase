@@ -30,6 +30,7 @@ DELEGATE_PROPERTIES = {
     "write": BOOL,
     "allow_external": BOOL,
     "confidential": BOOL,
+    "session_handle": {"type": "string", "pattern": "^[0-9a-f]{48}$"},
     **CAPABILITIES,
 }
 

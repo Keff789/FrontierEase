@@ -228,6 +228,8 @@ class JobManager:
         }
         if "task_id" in response:
             result["task_id"] = response["task_id"]
+        if "session_handle" in response:
+            result["session_handle"] = response["session_handle"]
         if "error" in response:
             result["error"] = response["error"]
         elif record.status in {JobStatus.FAILED, JobStatus.CANCELLED}:

@@ -19,6 +19,7 @@ from yaml.nodes import MappingNode, Node
 from .adapters import AGENT_ROUTES, API_PROTOCOLS, AgentBackend, ProviderProtocol
 from .capabilities import Capability, capability_name
 from .errors import BackendError
+from .egress import validate_egress_host
 from .monitoring_config import PrometheusCollectorConfig
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
@@ -230,11 +231,33 @@ class ModelConfig(_CapableRecord):
         return self
 
 
+class ACPProfile(_Record):
+    """Dedicated operator-reviewed cache and support files exposed only inside the child namespace."""
+
+    home: str = Field(repr=False)
+    support_directory: str | None = Field(default=None, repr=False)
+
+    @field_validator("home", "support_directory")
+    @classmethod
+    def valid_directory(cls, value: str | None) -> str | None:
+        if value is not None and (
+            not Path(value).is_absolute() or any(ord(char) < 32 for char in value) or ".." in Path(value).parts
+        ):
+            raise ValueError("ACP profile directories must be absolute operator-controlled paths")
+        return value
+
+
 class AgentConfig(_CapableRecord):
     backend: AgentBackend
     executable: str | None = None
     acp_args: list[str] = Field(default_factory=list, max_length=32, repr=False)
     acp_executable_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
+    acp_profile: ACPProfile | None = Field(default=None, repr=False)
+    acp_egress_hosts: list[str] = Field(default_factory=list, max_length=32, repr=False)
+    acp_allow_write: bool = False
+    acp_session_continuation: bool = False
+    acp_read_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
+    acp_write_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     models: list[str] = Field(default_factory=list)
     enabled: bool = True
     locality: Literal["local", "external"] = "external"
@@ -259,16 +282,46 @@ class AgentConfig(_CapableRecord):
             _identifier(item)
         return value
 
+    @field_validator("acp_egress_hosts")
+    @classmethod
+    def valid_egress(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("Duplicate egress hostname")
+        return [validate_egress_host(host) for host in value]
+
+    @field_validator("acp_read_options", "acp_write_options")
+    @classmethod
+    def valid_options(cls, value: dict[str, str]) -> dict[str, str]:
+        for key, option in value.items():
+            if not key or len(key) > 128 or not option or len(option) > 256:
+                raise ValueError("Invalid ACP configuration option")
+            if any(ord(char) < 32 for char in key + option):
+                raise ValueError("Invalid ACP configuration option")
+        return value
+
     @model_validator(mode="after")
     def valid_locality(self) -> AgentConfig:
         if AGENT_ROUTES[self.backend].external_only and self.locality != "external":
             raise ValueError("This agent requires explicit external permission")
         if self.backend == "acp":
-            if self.locality != "local" or self.executable is None or self.acp_executable_sha256 is None:
-                raise ValueError("ACP requires a pinned local executable")
+            if self.executable is None or self.acp_executable_sha256 is None:
+                raise ValueError("ACP requires a pinned executable")
+            if self.locality == "external" and (self.acp_profile is None or not self.acp_egress_hosts):
+                raise ValueError("External ACP requires a dedicated profile and scoped egress")
+            if self.locality == "local" and self.acp_egress_hosts:
+                raise ValueError("Local ACP cannot enable external egress")
             if any(not arg or len(arg) > 1024 or any(ord(char) < 32 for char in arg) for arg in self.acp_args):
                 raise ValueError("Invalid ACP arguments")
-        elif self.acp_args or self.acp_executable_sha256:
+        elif (
+            self.acp_args
+            or self.acp_executable_sha256
+            or self.acp_profile is not None
+            or self.acp_egress_hosts
+            or self.acp_allow_write
+            or self.acp_session_continuation
+            or self.acp_read_options
+            or self.acp_write_options
+        ):
             raise ValueError("ACP launch settings require the ACP backend")
         return self
 

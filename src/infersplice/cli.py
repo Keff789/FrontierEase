@@ -41,6 +41,7 @@ class AgentResult:
     text: str
     agent_version: str | None
     metrics: TaskMetricsValues
+    session_id: str | None = None
 
 
 def validate_workspace(workspace: str, roots: tuple[Path, ...]) -> Path:
@@ -388,6 +389,7 @@ async def _run_agent(
     model: ModelConfig,
     timeout: float,
     endpoint: ResolvedEndpoint | None = None,
+    resume_session_id: str | None = None,
 ) -> AgentResult:
     """Execute a supported agent; routing/consent/concurrency belong to service."""
     if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
@@ -397,7 +399,13 @@ async def _run_agent(
     if agent.backend == "acp":
         from .acp_runtime import run_local_acp
 
+        if resume_session_id is not None:
+            return await run_local_acp(
+                agent, model, prompt, workspace, write, timeout, resume_session_id=resume_session_id
+            )
         return await run_local_acp(agent, model, prompt, workspace, write, timeout)
+    if resume_session_id is not None:
+        raise BackendError("acp_continuation_required")
     executable = _executable(agent)
     env = _environment()
     from .config import resolve_model_name
@@ -697,6 +705,7 @@ async def run_agent(
     model: ModelConfig,
     timeout: float,
     endpoint: ResolvedEndpoint | None = None,
+    resume_session_id: str | None = None,
 ) -> AgentResult:
     """Apply one total deadline, including startup, probes, and model work."""
     if os.environ.get("INFERSPLICE_DELEGATION_DEPTH", "0") not in ("", "0"):
@@ -705,7 +714,12 @@ async def run_agent(
         raise BackendError("timeout")
     started = time.monotonic()
     try:
-        run = _run_agent(agent, prompt, workspace, write, model, timeout, endpoint)
+        if resume_session_id is None:
+            run = _run_agent(agent, prompt, workspace, write, model, timeout, endpoint)
+        else:
+            run = _run_agent(
+                agent, prompt, workspace, write, model, timeout, endpoint, resume_session_id=resume_session_id
+            )
         # ACP owns its execution deadline and releases its session after complete teardown.
         result = await run if agent.backend == "acp" else await asyncio.wait_for(run, timeout)
     except asyncio.TimeoutError:
@@ -721,4 +735,5 @@ async def run_agent(
         result.text,
         result.agent_version,
         {**result.metrics, "backend_roundtrip_ms": (time.monotonic() - started) * 1000},
+        session_id=result.session_id,
     )

@@ -19,7 +19,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, TypeVar
@@ -1160,6 +1160,67 @@ class ACPSession:
             self._config_options = options
         self._effort_applied = applied
 
+    async def apply_config_options(self, requested: Mapping[str, str]) -> None:
+        """Apply explicit advertised select options and require their echoed current values.
+
+        This is a pre-prompt operation. The caller closes the session if applying an option fails,
+        because earlier selections may already have changed the session. Categories and display names
+        never authorize an option, and transport errors never expose agent-supplied diagnostic text.
+        """
+        if not requested:
+            return
+        if self._conn is None or self._session_id is None:
+            raise RuntimeError("ACPSession.apply_config_options called before a successful open()")
+
+        def invalid() -> ACPHandshakeError:
+            return ACPHandshakeError(
+                ErrorCode.CONTRACT_MISMATCH,
+                "Requested ACP configuration could not be verified.",
+                ReexecutionSafety.SAFE,
+            )
+
+        selected = dict(requested)
+        if len(selected) > 32 or any(
+            not isinstance(key, str)
+            or not isinstance(value, str)
+            or not 1 <= len(key) <= 128
+            or not 1 <= len(value) <= 1024
+            or any(ord(char) < 32 or ord(char) == 127 for char in key + value)
+            for key, value in selected.items()
+        ):
+            raise invalid()
+        # Model selection has its own identity/provenance checks; generic options cannot override it.
+        model_option = _model_config_option(self._config_options)
+        if model_option is not None and model_option[0] in selected:
+            raise invalid()
+        # Validate the entire request before mutating any option.
+        if any(not _advertised_config_value(self._config_options, key, value) for key, value in selected.items()):
+            raise invalid()
+        applied: dict[str, str] = {}
+        for config_id, value in selected.items():
+            if not _advertised_config_value(self._config_options, config_id, value):
+                raise invalid()
+            try:
+                response = await asyncio.wait_for(
+                    self._conn.set_config_option(config_id=config_id, value=value, session_id=self._session_id),
+                    timeout=self._handshake_timeout,
+                )
+            except Exception:
+                raise invalid() from None
+            options = getattr(response, "config_options", None)
+            if not isinstance(options, list):
+                raise invalid()
+            applied[config_id] = value
+            for key, expected in applied.items():
+                matching = [option for option in options if getattr(option, "id", None) == key]
+                if (
+                    len(matching) != 1
+                    or getattr(matching[0], "current_value", None) != expected
+                    or not _advertised_config_value(options, key, expected)
+                ):
+                    raise invalid()
+            self._config_options = list(options)
+
     async def prompt(self, text: str, *, timeout_s: float) -> DelegationResult:
         """Run one prompt turn on the live session and return its normalized result.
 
@@ -1693,6 +1754,23 @@ def _load_session_capability(init: object) -> bool | None:
         return None
     advertised = getattr(caps, "load_session", None)
     return advertised if isinstance(advertised, bool) else None
+
+
+def _advertised_config_value(options: list[object], config_id: str, value: str) -> bool:
+    """Match one unambiguous typed select option, including its advertised groups."""
+    matching = [option for option in options if getattr(option, "id", None) == config_id]
+    if len(matching) != 1 or getattr(matching[0], "type", None) != "select":
+        return False
+    entries = getattr(matching[0], "options", None)
+    if not isinstance(entries, list):
+        return False
+    for entry in entries:
+        if getattr(entry, "value", None) == value:
+            return True
+        grouped = getattr(entry, "options", None)
+        if isinstance(grouped, list) and any(getattr(item, "value", None) == value for item in grouped):
+            return True
+    return False
 
 
 def _config_option_current_equals(response: object, config_id: str, model: str) -> bool:

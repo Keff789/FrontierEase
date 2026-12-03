@@ -20,4 +20,7 @@ All notable user-visible changes will be documented here. Releases follow Semant
 - Add an opt-in development timeout profile and return upstream connection failures without waiting for native CLI retries.
 - Recognize official ACP sign-in requirements and preserve agent authentication details inside the configured runtime.
 
+- Support explicitly approved authenticated ACP profiles with dedicated cache isolation, HTTPS destination enforcement, and confirmed native session options.
+- Add scoped continuation handles for ACP sessions on synchronous and asynchronous delegation.
+
 No release has been published.

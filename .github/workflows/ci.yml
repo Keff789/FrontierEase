@@ -85,7 +85,10 @@ jobs:
         run: |
           uv run --locked ruff check src/infersplice tests benchmarks scripts
           uv run --locked mypy
-          uv run --locked black --check src/infersplice/acp_runtime.py src/infersplice/cli_text.py tests/test_infersplice_acp.py scripts/test_rutherford.py src/infersplice/jobs.py
+          uv run --locked black --check \
+            src/infersplice/acp_runtime.py src/infersplice/cli_text.py src/infersplice/egress.py src/infersplice/jobs.py \
+            tests/test_infersplice_acp.py tests/test_infersplice_acp_options.py tests/test_infersplice_acp_profiles.py \
+            tests/test_infersplice_continuation.py tests/test_infersplice_egress.py scripts/test_rutherford.py
       - name: Deterministic product tests and coverage
         run: |
           uv run --locked python -m pytest -q -m 'not integration' --cov --cov-report=term
