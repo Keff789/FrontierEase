@@ -10,4 +10,6 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 - Clarify the foundation-first plan for MCP-to-ACP delegation, client-managed subscription authentication, guided discovery/setup, open-weight agent runtimes and deferred cost-aware routing; evaluate reusable ACP bridges before committing to a migration. Design only.
 
+- Select Rutherford as the primary upstream for the future ACP foundation; retain PAL/OpenClink as conceptual references and require a clean, license-reviewed migration. Design only.
+
 No product release or validated runtime capability is available yet.
