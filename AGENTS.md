@@ -3,7 +3,7 @@
 Applies to all human and AI-assisted changes. Read [CONTRIBUTING.md](CONTRIBUTING.md), [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [observability](docs/observability.md), [evaluation](docs/evaluation.md), [CI](docs/ci.md) and [security](SECURITY.md) before implementation.
 
 - Inspect the working tree, branch and existing work first; never overwrite unrelated changes.
-- Use English throughout the public repository. Product spelling: InferSplice.
+- Use English throughout the public repository. Product spelling: FrontierEase. Use `frontierease` for planned package, CLI, MCP server and configuration identifiers. Preserve historical names in provenance records and upstream attribution. Do not silently migrate or delete existing private configurations, credentials or runtime state.
 - Work on focused branches and issues. Do not push directly to main, merge, publish, deploy or change repository settings without maintainer approval.
 - Keep the root clean; no chat transcripts, scratch files, duplicate plans, logs, local configuration, benchmark output or credentials. Update canonical docs rather than adding dated handovers. Use issues for task tracking.
 - Prefer small, composable modules and minimal dependencies. Preserve upstream Git ancestry, license, copyright and NOTICE; record pinned upstream commits. Do not claim compatibility or licensing without evidence.
@@ -18,7 +18,7 @@ Prefer maintained, license-compatible SDKs and isolated components over reimplem
 
 ## Dogfooding
 
-When a verified InferSplice installation and an authorized backend are available, use it for suitable, bounded development subtasks. Start with small tests, analysis, documentation and isolated code changes; independently inspect the diff and run verifiers. Record accepted, partially accepted, rejected or unevaluated outcomes and suspected issues through the feedback interface when available. Do not silently hide retries, fallback, manual fixes or failed attempts. Do not delegate secret-bearing or unauthorized data. Keep local traces and environment details out of Git. Separate observations from hypotheses; turn reproducible product defects into regression tests and reviewable changes. Never modify the running service automatically in response to feedback, bypass policy or require paid model calls in default CI.
+When a verified FrontierEase installation and an authorized backend are available, use it for suitable, bounded development subtasks. Start with small tests, analysis, documentation and isolated code changes; independently inspect the diff and run verifiers. Record accepted, partially accepted, rejected or unevaluated outcomes and suspected issues through the feedback interface when available. Do not silently hide retries, fallback, manual fixes or failed attempts. Do not delegate secret-bearing or unauthorized data. Keep local traces and environment details out of Git. Separate observations from hypotheses; turn reproducible product defects into regression tests and reviewable changes. Never modify the running service automatically in response to feedback, bypass policy or require paid model calls in default CI.
 
 ## Definition of done
 

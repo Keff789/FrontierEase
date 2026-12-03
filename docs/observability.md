@@ -2,7 +2,7 @@
 
 Status: product design, not a claim of implemented functionality.
 
-InferSplice should expose problems that would otherwise be hidden when one coding agent delegates work to another. Instrument common application boundaries rather than building separate logging systems per provider. Keep observability useful without requiring an external collector. Start with local structured events and, where persistence is needed, SQLite and JSONL/CSV export. Align with [OpenTelemetry GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai) where practical; version the internal schema and do not assume all conventions are stable.
+FrontierEase should expose problems that would otherwise be hidden when one coding agent delegates work to another. Instrument common application boundaries rather than building separate logging systems per provider. Keep observability useful without requiring an external collector. Start with local structured events and, where persistence is needed, SQLite and JSONL/CSV export. Align with [OpenTelemetry GenAI semantic conventions](https://github.com/open-telemetry/semantic-conventions-genai) where practical; version the internal schema and do not assume all conventions are stable.
 
 ## Signals and visibility
 
@@ -60,14 +60,14 @@ A local CLI report should show task counts, technical success, evaluation and ve
 
 ## Improvement loop
 
-1. Delegate a bounded task using InferSplice.
+1. Delegate a bounded task using FrontierEase.
 2. Independently inspect artifacts and run verifiers.
 3. Record feedback and automatic traces, including corrections.
 4. Triage recurring symptoms into model, adapter, runtime, orchestration, infrastructure or verifier hypotheses.
 5. Reproduce a defect with a minimal test; fix it on a reviewed development branch.
 6. Run regression checks and repeat the same or matched task to evaluate improvement.
 
-Use this loop during development of InferSplice itself. No automatic code rewriting, publication, cloud fallback or GitHub issue creation from untrusted feedback. Future routing can use accumulated evidence only within explicit policy and with uncertainty/coverage visible.
+Use this loop during development of FrontierEase itself. No automatic code rewriting, publication, cloud fallback or GitHub issue creation from untrusted feedback. Future routing can use accumulated evidence only within explicit policy and with uncertainty/coverage visible.
 
 ## Privacy and retention
 

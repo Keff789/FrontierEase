@@ -1,6 +1,6 @@
 # Security policy
 
-InferSplice is pre-alpha and not recommended for production. No stable releases are currently supported.
+FrontierEase is pre-alpha and not recommended for production. No stable releases are currently supported.
 
 Report suspected vulnerabilities privately through GitHub private vulnerability reporting if enabled, or contact the maintainer privately through GitHub. Do not post secrets, exploit details or confidential logs in public issues.
 
