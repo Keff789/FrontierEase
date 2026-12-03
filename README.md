@@ -8,10 +8,13 @@ InferSplice is an early-stage open-source project for delegating software engine
 
 ## Why InferSplice?
 
+**Bring your own agents, subscriptions and open-weight models.** The primary use case is to offload suitable work from a premium coding agent to other authorized subscription-backed clients and self-hosted models, while preserving independent verification and measuring the complete workflow. Existing client logins should be reused through official supported interfaces; users should not need duplicate API keys for subscription-backed delegation.
+
 Different models and agent runtimes excel at different tasks. InferSplice aims to make them interchangeable without requiring the calling agent to understand every provider, authentication method or execution environment.
 
 - **Provider independence:** connect hosted and self-hosted inference through configurable adapters.
-- **Two execution modes:** consult a model or delegate a complete coding task to an agent.
+- **Two execution modes:** consult a model directly or delegate a complete task to an existing agent, preferably through the Agent Client Protocol (ACP), with headless CLI/SDK adapters where needed.
+- **Low-friction setup:** discover installed clients and available capabilities, reuse official client-managed authentication, and offer guided configuration for custom inference endpoints.
 - **Local-first control:** explicit workspace permissions, execution limits and data-routing policies.
 - **Observable collaboration:** trace delegated tasks, surface recovered failures and capture independently verified outcomes alongside agent feedback.
 - **Continuous improvement:** use InferSplice in its own development to identify integration friction and improve reliability through regression tests.
@@ -33,7 +36,7 @@ flowchart TD
     W["Management UI (planned)"] -.-> O
     O --> A["Agent adapters"]
     O --> P["Model / provider adapters"]
-    A --> CLI["Coding CLIs"]
+    A --> CLI["ACP / official headless CLI / SDK"]
     A --> OC["Generic coding runtime"]
     OC --> P
     P --> L["Local inference"]
