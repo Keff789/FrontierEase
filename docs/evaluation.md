@@ -43,3 +43,9 @@ Record unique task IDs and parent links, timestamps, model/backend/runtime versi
 ## CI separation
 
 Mock-based protocol, permission, timeout and fault tests run on every PR. Real model integration and Harbor experiments are explicit opt-in, with budgets and approved data routing. Public CI must not contact private inference endpoints.
+
+## Future routing and cost evaluation
+
+Compare explicit/manual routing, deterministic rules, optional LLM-assisted routing and later adaptive routing using matched tasks, model versions, budgets and verifiers. Record quality, latency, provider usage, estimated and reconciled monetary cost, quota consumption and locally measured energy separately. Include routing-model calls, planning, retries, failures, verification and rework in total workflow cost. Compare cost per resolved task and verified success at equal budgets; report coverage and uncertainty rather than inventing prices or subscription-equivalent token rates. Do not claim that a lower token price improves end-to-end efficiency without evidence.
+
+Record decision overhead, policy/budget violations, fallback behavior, unknown/stale pricing and quota data, and adviser recommendation acceptance. An optional adviser must demonstrate net benefit against the deterministic baseline before being recommended as a default. These experiments are deferred until the basic runtime is reliable.

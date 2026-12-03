@@ -18,6 +18,12 @@ Distinguish these independent outcomes:
 
 Record every attempt, including recovered failures. The absence of feedback is not acceptance.
 
+## Optional backend telemetry and accounting (later)
+
+Collect response usage first; optionally add read-only Prometheus or provider-specific collectors through capability-based adapters. Record metric units, scope (server, process, session, request or task), timestamp, freshness, source and correlation confidence. Do not equate prompt-cache hits with expert-cache hits or attribute shared-server power/usage to a task without reliable correlation or isolation. Handle counter resets, sampling gaps and optional endpoint failures without interrupting inference.
+
+When usage/billing and routing are implemented, distinguish provider-observed usage, estimated cost, reconciled charges, subscription usage windows and local resource consumption. Record pricing version, account scope, remaining budget/quotas where observable, reservation/reconciliation and routing adviser overhead. No additional polling, administrative credentials or model invocations by default. Keep missing or stale data explicit and avoid collecting other users' payloads.
+
 ## Feedback interface
 
 Proposed tools (names and schemas subject to implementation review):
