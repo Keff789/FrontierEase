@@ -1,4 +1,4 @@
-# Contributing to InferSplice
+# Contributing to FrontierEase
 
 This is a product-oriented engineering project. Optimize for reproducible behavior, reviewability and a clean public repository.
 

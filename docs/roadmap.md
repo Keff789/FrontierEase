@@ -26,7 +26,7 @@ Usage accounting, provider quotas, pricing, automated routing and the optional r
 
 1. Preserve and consolidate the existing implementation with the canonical repository; verify clean public history, upstream attribution and CI.
 2. Validate real self-hosted inference using small, authorized, non-sensitive fixtures. Establish direct API and actual agent-runtime compatibility separately; confirm generic adapter contracts with heterogeneous mock backends.
-3. Delegate suitable development tasks through InferSplice and independently verify results. Record technical failures, recovered errors, rework and caller feedback.
+3. Delegate suitable development tasks through FrontierEase and independently verify results. Record technical failures, recovered errors, rework and caller feedback.
 4. Implement the smallest useful local diagnostic report and regression-test recurring defects. Capture available usage metadata without requiring provider billing APIs.
 5. Review the current local iteration before further implementation. Prepare a clean Rutherford-based foundation, comparing dependency integration, selective module reuse and a fork. Verify licensing and provenance, protect private history, preserve independently developed functionality and require regression/security checks before replacement or publication. ACP Gateway and MCP-ACP Bridge remain secondary references.
 6. Prioritize a small, verified mixed workflow: premium caller delegates one task to an officially authenticated subscription-backed agent (Antigravity candidate) and one to a configured open-weight coding agent; independently verify both. Provide discovery and guided setup without duplicate credentials. Expand only after this path works.
