@@ -19,6 +19,24 @@ Initial tools: list_models, list_agents, ask, delegate, health_check. Later: cap
 
 Native first: ordinary user, isolated Python environment, no containers required for server. Containers may be used for reproducible benchmark environments. No public endpoint in MVP. Official subscription-backed CLI authentication is distinct from API credentials.
 
+## Universal adapter contracts
+
+Keep inference, agent runtime, telemetry, execution and verification as logically separate, optional extension points. The core must operate on capabilities rather than provider names; distinguish configured, advertised, verified and unknown capabilities. Validate compatibility across actual model, protocol, runtime and execution policy. The first self-hosted deployment is a test fixture, not a product-specific architecture. Prefer existing standards and libraries; do not require a separate service per adapter. Optional telemetry must not block inference.
+
+## Future usage, pricing and quota management
+
+A later usage/billing adapter may normalize official API usage and cost reports, subscription/CLI quota windows where exposed, prepaid balances, free-tier limits and locally measured resource usage. API credentials and subscription authentication are distinct; do not assume administrative billing access or invent quotas. Support optional read-only credential references scoped to billing, separate from inference secrets. Keep provider-specific behavior outside the core.
+
+Preserve token categories (input, output, cached input, cache writes, reasoning where separately billed), model/version, provider/account scope, currency, rate units and effective dates. Use a versioned pricing catalog with user overrides and provenance; evaluate existing catalogs such as LiteLLM before implementing one. Separate estimated marginal costs, provider-reported charges, subscription quotas/fixed fees and self-hosted energy/resource costs. Unknown, stale and unavailable values are explicit; subscription use is not automatically free. Hard budgets require conservative reservation across concurrent work and reconciliation; if enforcement cannot be guaranteed, expose that limitation or reject execution under strict policies.
+
+## Future routing intelligence
+
+Explicit manual delegation remains the default. Introduce deterministic routing first, filtering by required capabilities, permissions, approved destinations, hard budgets and quotas before ranking eligible candidates by configurable quality, cost, latency, resource availability and historical verified outcomes. Unknown data must not be interpreted as zero cost or unlimited quota.
+
+Later, optionally authorize one configured model as a routing adviser using the existing inference adapter. Having a credential configured does not grant permission to invoke it for routing. The adviser may classify tasks, recommend eligible model/runtime IDs and, in a later opt-in mode, propose a bounded dependency-aware task decomposition. Use minimal permitted task metadata, never credentials, unrestricted environment or unauthorized code. Validate structured recommendations against deterministic policies and budgets before execution; the adviser cannot grant itself access, change policies or recursively delegate. Bound calls, tokens, latency, depth and spend; provide deterministic fallback or a clear refusal. No extra model call in manual mode.
+
+Record decision reasons, input metric freshness, eligible alternatives, actual route and adviser overhead; compare to manual and rule-based baselines before enabling adaptive routing. Optimize verified outcomes and total workflow resources including failed attempts, verification, retries and caller rework, not token price alone. Keep these features deferred until the foundation in [roadmap](roadmap.md) is stable.
+
 ## Real backend integration
 
 First validate a configurable OpenAI-compatible self-hosted model (Qwen as the initial test candidate), then an actual coding delegation through OpenCode. Test discovery or explicit model selection, authentication, chat, streaming, reasoning, usage, tool-call parsing and error handling. Test tool execution and independent file/test verification separately. Do not infer agentic support from a working chat UI or simulated CLI. Keep optional capabilities and unsupported features explicit. Prefer standard adapters and use provider-specific extensions only for demonstrated protocol differences.
@@ -35,4 +53,4 @@ Investigate Grok Build as MCP client, noninteractive coding backend and Grok Bot
 
 ## Future web UI
 
-Management console, not another chat app. Display actual health, task state and measured resources, not invented percentages. Add a diagnostics view with task traces, failure categories, feedback coverage, acceptance/rework, capability gaps and evidence for improvement; distinguish verified metrics from estimates and unknowns. Use masked credential references and authorization. Consider FastAPI and TypeScript after core stability. Remote access requires authentication and explicit workspace/data policies.
+Management console, not another chat app. Display actual health, task state and measured resources, not invented percentages. Add a diagnostics view with task traces, failure categories, feedback coverage, acceptance/rework, capability gaps and evidence for improvement; distinguish verified metrics from estimates and unknowns. Future views may expose provider usage, quotas and reset windows, pricing provenance, budget reservations and routing preferences/decision explanations. Use masked credential references and authorization. Consider FastAPI and TypeScript after core stability. Remote access requires authentication and explicit workspace/data policies.

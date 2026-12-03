@@ -22,4 +22,4 @@ Scope met; focused diff; lint, format, typing and relevant tests pass; security 
 
 ## First implementation
 
-Follow [bootstrap](docs/bootstrap.md). Build a native stdio MVP first. CI must evolve alongside the first implementation. No public network service or UI yet.
+Follow [bootstrap](docs/bootstrap.md). Build a native stdio MVP first. CI must evolve alongside the first implementation. No public network service or UI yet. Follow the foundation-first milestone gates in the roadmap. Do not expand the current MVP into a billing service, full provider catalog, automated routing, routing-model calls or autonomous planning. Preserve simple extension points and existing usage metadata only where useful. Treat all future routing calls as explicitly authorized, optional and subject to deterministic policies.

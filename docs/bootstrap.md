@@ -10,4 +10,4 @@ Use the existing InferSplice repository as the canonical product repository. Sta
 6. Add basic task telemetry, caller feedback and a local diagnostic report; dogfood InferSplice for bounded development tasks, independently verify changes and convert recurring failures into regression tests. Follow [observability](observability.md) and [evaluation protocol](evaluation.md). No paid runs without approval.
 7. Report test commands and results, blockers, available backends and next steps in PR. Update existing docs instead of creating handover dumps. No deployment, merging or publishing without approval.
 
-The later web management console, task scheduling and intelligent routing remain roadmap items.
+The current iteration is foundation-first. The later web management console, full billing/quota integration, price catalog, task scheduling and intelligent routing (including an optional routing LLM) remain roadmap items. Preserve available usage metadata and stable adapter boundaries, but do not expand the current MVP to implement them.
