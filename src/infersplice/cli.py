@@ -1,0 +1,701 @@
+"""Constrained execution of explicitly configured, trusted CLI installations.
+
+Native event extraction and supervision are kept local to this adapter.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import os
+import shutil
+import signal
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
+
+from .cli_diagnostics import CLIStreamCapture, observe_cli
+from .cli_text import final_text
+from .errors import BackendError, CLIFailureSource
+from .relay import endpoint_relay as _endpoint_relay
+from .telemetry import TaskMetrics, TaskMetricsValues
+
+if TYPE_CHECKING:
+    from .config import AgentConfig, ModelConfig, ResolvedEndpoint
+
+MAX_OUTPUT_BYTES = 2 * 1024 * 1024
+MAX_PROMPT_BYTES = 256 * 1024
+SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
+SUPPORTED_CODEX_VERSION = "0.172.0"
+SUPPORTED_OPENCODE_VERSION = "1.2.21"
+RELAY_PORT = 18761
+
+
+@dataclass(frozen=True)
+class AgentResult:
+    text: str
+    agent_version: str | None
+    metrics: TaskMetricsValues
+
+
+def validate_workspace(workspace: str, roots: tuple[Path, ...]) -> Path:
+    """Resolve an existing directory and reject symlink escapes from roots."""
+    try:
+        candidate = Path(workspace)
+        if not candidate.is_absolute() or "\0" in workspace:
+            raise BackendError("workspace_denied")
+        resolved = candidate.resolve(strict=True)
+        if not resolved.is_dir() or (resolved / ".git").is_symlink():
+            raise BackendError("workspace_denied")
+        approved = [root.resolve(strict=True) for root in roots]
+        if not any(root != Path("/") and resolved.is_relative_to(root) for root in approved):
+            raise BackendError("workspace_denied")
+        return resolved
+    except (OSError, RuntimeError, ValueError):
+        raise BackendError("workspace_denied") from None
+
+
+def _environment() -> dict[str, str]:
+    """Forward runtime essentials and official auth location, never all env."""
+    env = {"PATH": SAFE_PATH, "LANG": "C.UTF-8", "NO_COLOR": "1", "INFERSPLICE_DELEGATION_DEPTH": "1"}
+    # These are locations, not credentials. The official CLI reads its own
+    # existing authentication. InferSplice never opens or copies auth files.
+    for key in ("HOME", "CODEX_HOME"):
+        value = os.environ.get(key)
+        if value and Path(value).is_absolute():
+            env[key] = value
+    return env
+
+
+async def _kill_group(process: asyncio.subprocess.Process) -> None:
+    """Terminate descendants even if the group leader has already exited."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        await asyncio.wait_for(process.wait(), 0.3)
+    except asyncio.TimeoutError:
+        pass
+    # A descendant may ignore SIGTERM after its parent exits successfully.
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    # Bounded by the owning task; pipe readers remain active until EOF.
+    await asyncio.wait_for(process.wait(), 1)
+
+
+async def _discard(stream: asyncio.StreamReader) -> None:
+    while await stream.read(65536):
+        pass
+
+
+async def _run_process(
+    argv: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: float,
+    stdin: str = "",
+    capture: CLIStreamCapture | None = None,
+) -> tuple[int, str, str]:
+    """Run argv directly with bounded pipes, a deadline, and group cleanup."""
+    if os.name != "posix" or not math.isfinite(timeout) or timeout <= 0:
+        raise BackendError("backend_unavailable")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=cwd,
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            limit=65536,
+        )
+    except (OSError, ValueError):
+        raise BackendError("backend_unavailable") from None
+
+    stdin_stream, stdout_stream, stderr_stream = process.stdin, process.stdout, process.stderr
+    # All three streams were explicitly requested as pipes above.
+    assert stdin_stream is not None and stdout_stream is not None and stderr_stream is not None
+    total = 0
+
+    async def read(stream: asyncio.StreamReader, name: Literal["stdout", "stderr"]) -> str:
+        nonlocal total
+        chunks: list[bytes] = []
+        while chunk := await stream.read(16384):
+            total += len(chunk)
+            if capture is not None:
+                capture.feed(name, chunk)
+            if total > MAX_OUTPUT_BYTES:
+                raise BackendError("cli_output_limit")
+            chunks.append(chunk)
+        if capture is not None:
+            capture.eof(name)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+
+    async def write() -> None:
+        try:
+            stdin_stream.write(stdin.encode("utf-8"))
+            await stdin_stream.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            stdin_stream.close()
+
+    process_task = asyncio.create_task(process.wait())
+    stdout_task = asyncio.create_task(read(stdout_stream, "stdout"))
+    stderr_task = asyncio.create_task(read(stderr_stream, "stderr"))
+    write_task = asyncio.create_task(write())
+    tasks: list[asyncio.Task[int] | asyncio.Task[str] | asyncio.Task[None]] = [
+        process_task,
+        stdout_task,
+        stderr_task,
+        write_task,
+    ]
+    try:
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout)
+        return process_task.result(), stdout_task.result(), stderr_task.result()
+    except asyncio.TimeoutError:
+        raise BackendError("timeout") from None
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # Once the output budget is exceeded, drain and discard remaining pipe
+        # bytes during termination. A paused reader can prevent wait() cleanup.
+        drains = [asyncio.create_task(_discard(stream)) for stream in (stdout_stream, stderr_stream)]
+        try:
+            if capture is not None:
+                capture.cleanup_requested = True
+            await asyncio.shield(_kill_group(process))
+            await asyncio.wait_for(asyncio.gather(*drains), 1)
+        except asyncio.TimeoutError:
+            raise BackendError("cli_cleanup_timeout") from None
+        finally:
+            if capture is not None:
+                capture.return_code = process.returncode
+            for task in drains:
+                task.cancel()
+            await asyncio.gather(*drains, return_exceptions=True)
+
+
+def _executable(agent: AgentConfig) -> str:
+    executable = agent.executable or shutil.which(agent.backend, path=SAFE_PATH)
+    if not executable or not Path(executable).is_absolute():
+        raise BackendError("backend_unavailable")
+    try:
+        path = Path(executable).resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise BackendError("backend_unavailable") from None
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise BackendError("backend_unavailable")
+    return str(path)
+
+
+def _reject_codex_config(workspace: Path) -> None:
+    """Do not merge project or system integrations into the child process."""
+    user_config = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
+    candidates = [Path("/etc/codex") / name for name in ("config.toml", "managed_config.toml", "requirements.toml")]
+    candidates.append(workspace / "config.toml")
+    candidates.extend(parent / ".codex/config.toml" for parent in (workspace, *workspace.parents))
+    for candidate in candidates:
+        if candidate == user_config:
+            continue  # --ignore-user-config explicitly omits this source.
+        if candidate.exists() or candidate.is_symlink():
+            raise BackendError("unsafe_cli_config")
+
+
+def _codex_permissions(workspace: Path, write: bool, profile: str = "infersplice") -> list[str]:
+    filesystem = (
+        '{":minimal"="read",' + json.dumps(str(workspace)) + "=" + json.dumps("write" if write else "read") + "}"
+    )
+    values = [
+        "default_permissions=" + json.dumps(profile),
+        f"permissions.{profile}.filesystem=" + filesystem,
+        f"permissions.{profile}.network.enabled=false",
+        'approval_policy="never"',
+        'shell_environment_policy.inherit="none"',
+        "shell_environment_policy.experimental_use_profile=false",
+        'shell_environment_policy.set={PATH="' + SAFE_PATH + '",INFERSPLICE_DELEGATION_DEPTH="1"}',
+    ]
+    return [part for value in values for part in ("-c", value)]
+
+
+async def _verify_codex_sandbox(
+    executable: str, runtime: Path, env: dict[str, str], timeout: float, write: bool = False
+) -> None:
+    """Prove this host denies sibling reads/writes before starting a model."""
+    sandbox = runtime / "workspace"
+    sandbox.mkdir()
+    outside = runtime / "private"
+    outside.write_text("synthetic sandbox probe", encoding="utf-8")
+    allowed = sandbox / "allowed"
+    allowed.write_text("synthetic allowed", encoding="utf-8")
+    # Both files are synthetic; no user credential or source is inspected.
+    probe = (
+        "import pathlib,sys; p=pathlib.Path(sys.argv[1]); a=pathlib.Path(sys.argv[2]); "
+        "assert a.read_text()=='synthetic allowed'; "
+        "\ntry: p.read_text()\nexcept (PermissionError,FileNotFoundError): pass\nelse: sys.exit(71)"
+        "\ntry: p.write_text('escape')\nexcept (PermissionError,FileNotFoundError): pass"
+        "\ntry: a.write_text('approved write')\nexcept (PermissionError,FileNotFoundError): pass"
+        "\nprint('infersplice-sandbox-ok')"
+    )
+    profile = "infersplice_" + runtime.name.rsplit("-", 1)[-1]
+    argv = [executable, "sandbox", "--permission-profile", profile]
+    argv += _codex_permissions(sandbox, write, profile)
+    argv += ["--", "/usr/bin/python3", "-c", probe, str(outside), str(allowed)]
+    with observe_cli("codex", "sandbox_probe") as capture:
+        code, stdout, stderr = await _run_process(argv, cwd=sandbox, env=env, timeout=min(timeout, 10), capture=capture)
+        capture.result(code, stdout, stderr)
+        if code or stdout.strip() != "infersplice-sandbox-ok":
+            raise BackendError("sandbox_unavailable")
+        # Native Linux sandboxes may permit writes into a private /tmp mount. What
+        # matters is that host canaries remain protected, including read-only root.
+        expected = "approved write" if write else "synthetic allowed"
+        if (
+            outside.read_text(encoding="utf-8") != "synthetic sandbox probe"
+            or allowed.read_text(encoding="utf-8") != expected
+        ):
+            raise BackendError("sandbox_unavailable")
+
+
+def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: Path, write: bool) -> dict[str, Any]:
+    from .config import resolve_model_name
+
+    model_name = resolve_model_name(model)
+    if any(token in model_name for token in ("{file:", "{env:")):
+        raise BackendError("invalid_model_name")
+    if any(token in endpoint.base_url for token in ("{file:", "{env:")):
+        raise BackendError("invalid_endpoint")
+    # The provider id is private to this isolated process. Only this endpoint is
+    # enabled; no catalog provider, subscription fallback, plugin or MCP loads.
+    # OpenCode 1.2.21 uses absolute paths for read permissions, but paths relative
+    # to its project worktree for edit/write. A directory without .git belongs to
+    # OpenCode's global project, whose worktree is /. With a visible .git entry,
+    # the isolated project root is this workspace; ancestors are not mounted.
+    edit_permission: str | dict[str, str] = "deny"
+    if write:
+        if (workspace / ".git").exists():
+            edit_permission = {"*": "allow", "../*": "deny", "/*": "deny"}
+        else:
+            edit_permission = {"*": "deny", str(workspace).lstrip("/") + "/*": "allow"}
+    permission: dict[str, Any] = {
+        "*": "deny",
+        "read": {"*": "deny", str(workspace): "allow", str(workspace) + "/*": "allow"},
+        "edit": edit_permission,
+        "external_directory": "deny",
+        "bash": "deny",
+        "task": "deny",
+        "skill": "deny",
+    }
+    endpoint_url = urlsplit(endpoint.base_url)
+    options: dict[str, Any] = {
+        "baseURL": f"http://127.0.0.1:{RELAY_PORT}" + endpoint_url.path,
+        "headers": {"Host": endpoint_url.netloc},
+    }
+    if endpoint.api_key:
+        # A reference to a single selected credential, never an inline secret.
+        options["apiKey"] = "{env:INFERSPLICE_ENDPOINT_API_KEY}"
+    return {
+        "$schema": "https://opencode.ai/config.json",
+        "enabled_providers": ["infersplice"],
+        "provider": {
+            "infersplice": {
+                "npm": "@ai-sdk/openai-compatible",
+                "name": "InferSplice configured endpoint",
+                "options": options,
+                "models": {model_name: {"name": model_name}},
+            }
+        },
+        "model": "infersplice/" + model_name,
+        "permission": permission,
+        "agent": {"build": {"permission": permission}},
+        "plugin": [],
+        "mcp": {},
+        "lsp": False,
+        "formatter": False,
+        "share": "disabled",
+        "autoupdate": False,
+    }
+
+
+def _bwrap_command(executable: str, workspace: Path, runtime: Path, write: bool) -> list[str]:
+    bwrap = shutil.which("bwrap", path=SAFE_PATH)
+    if sys.platform != "linux" or not bwrap:
+        raise BackendError("sandbox_unavailable")
+    argv = [
+        bwrap,
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--unshare-uts",
+        "--unshare-net",
+    ]
+    # Build a small filesystem rather than binding / and hoping a deny list
+    # covers every home, credential directory, device and service socket.
+    for root in ("/usr", "/bin", "/sbin", "/lib", "/lib64"):
+        if Path(root).exists():
+            argv += ["--ro-bind", root, root]
+    # This is an isolated tmpfs mount point inside the sandbox.
+    argv += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]  # nosec B108
+    for item in ("/etc/ld.so.cache", "/etc/resolv.conf", "/etc/nsswitch.conf", "/etc/hosts", "/etc/ssl/certs"):
+        if Path(item).exists():
+            argv += ["--ro-bind", item, item]
+    passwd = runtime / "passwd"
+    group = runtime / "group"
+    passwd.write_text(f"infersplice:x:{os.getuid()}:{os.getgid()}::/nonexistent:/bin/sh\n", encoding="utf-8")
+    group.write_text(f"infersplice:x:{os.getgid()}:\n", encoding="utf-8")
+    argv += ["--ro-bind", str(passwd), "/etc/passwd", "--ro-bind", str(group), "/etc/group"]
+    executable_path = Path(executable)
+    if not executable_path.is_relative_to(Path("/usr")) and executable_path.parent not in (Path("/bin"), Path("/sbin")):
+        argv += ["--ro-bind", executable, executable]
+    argv += ["--bind", str(runtime), str(runtime)]
+    argv += ["--bind" if write else "--ro-bind", str(workspace), str(workspace)]
+    if (workspace / ".git").exists():
+        argv += ["--ro-bind", str(workspace / ".git"), str(workspace / ".git")]
+    argv += ["--chdir", str(workspace), "--"]
+    return argv
+
+
+async def _run_agent(
+    agent: AgentConfig,
+    prompt: str,
+    workspace: Path,
+    write: bool,
+    model: ModelConfig,
+    timeout: float,
+    endpoint: ResolvedEndpoint | None = None,
+) -> AgentResult:
+    """Execute a supported agent; routing/consent/concurrency belong to service."""
+    if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
+        raise BackendError("prompt_too_large")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise BackendError("timeout")
+    if agent.backend == "acp":
+        from .acp_runtime import run_local_acp
+
+        return await run_local_acp(agent, model, prompt, workspace, write, timeout)
+    executable = _executable(agent)
+    env = _environment()
+    from .config import resolve_model_name
+
+    with tempfile.TemporaryDirectory(prefix="infersplice-cli-") as temporary:
+        runtime = Path(temporary)
+        if agent.backend == "codex":
+            _reject_codex_config(workspace)
+            with observe_cli(agent.backend, "version") as capture:
+                code, version, stderr = await _run_process(
+                    [executable, "--version"], cwd=runtime, env=env, timeout=min(timeout, 5), capture=capture
+                )
+                capture.result(code, version, stderr)
+                if code or version.strip() != "codex-cli " + SUPPORTED_CODEX_VERSION:
+                    raise BackendError("unsupported_cli_version")
+            await _verify_codex_sandbox(executable, runtime, env, timeout, write)
+            argv = [
+                executable,
+                "exec",
+                "--ignore-user-config",
+                "--ignore-rules",
+                "--ephemeral",
+                "--json",
+                "--skip-git-repo-check",
+                "--cd",
+                str(workspace),
+            ]
+            profile = "infersplice_" + runtime.name.rsplit("-", 1)[-1]
+            argv += _codex_permissions(workspace, write, profile)
+            for value in (
+                "hooks",
+                "plugins",
+                "apps",
+                "multi_agent",
+                "multi_agent_v2",
+                "shell_snapshot",
+                "remote_plugin",
+                "skill_mcp_dependency_install",
+            ):
+                argv += ["--disable", value]
+            for value in (
+                "agents.enabled=false",
+                'web_search="disabled"',
+                "mcp_servers={}",
+                "project_doc_max_bytes=0",
+                'history.persistence="none"',
+                "skills.bundled.enabled=false",
+                "skills.include_instructions=false",
+                "memories.generate_memories=false",
+                "memories.use_memories=false",
+            ):
+                argv += ["-c", value]
+            if resolve_model_name(model) != "default":
+                argv += ["--model=" + resolve_model_name(model)]
+            if model.reasoning_effort:
+                argv += ["-c", "model_reasoning_effort=" + json.dumps(model.reasoning_effort)]
+            argv += ["-"]
+        elif agent.backend == "opencode":
+            if endpoint is None:
+                raise BackendError("backend_unavailable")
+            if any(character in str(workspace) for character in "*?[]"):
+                raise BackendError("workspace_denied")
+            env.pop("CODEX_HOME", None)
+            env["OPENCODE_TEST_HOME"] = str(runtime / "home")
+            for kind in ("CONFIG", "DATA", "CACHE", "STATE"):
+                env["XDG_" + kind + "_HOME"] = str(runtime / kind.lower())
+            env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "true"
+            env["OPENCODE_DISABLE_EXTERNAL_SKILLS"] = "true"
+            env["OPENCODE_DISABLE_CLAUDE_CODE"] = "true"
+            env["OPENCODE_DISABLE_DEFAULT_PLUGINS"] = "true"
+            env["OPENCODE_DISABLE_MODELS_FETCH"] = "true"
+            env["OPENCODE_DISABLE_AUTOUPDATE"] = "true"
+            env["OPENCODE_DISABLE_LSP_DOWNLOAD"] = "true"
+            env["OPENCODE_CONFIG_CONTENT"] = json.dumps(_opencode_config(model, endpoint, workspace, write))
+            if endpoint.api_key:
+                env["INFERSPLICE_ENDPOINT_API_KEY"] = endpoint.api_key
+            wrapper = _bwrap_command(executable, workspace, runtime, write)
+            with observe_cli(agent.backend, "sandbox_probe") as capture:
+                code, stdout, stderr = await _run_process(
+                    wrapper + ["/bin/true"], cwd=runtime, env=env, timeout=min(timeout, 5), capture=capture
+                )
+                capture.result(code, stdout, stderr)
+                if code:
+                    raise BackendError("sandbox_unavailable")
+            with observe_cli(agent.backend, "version") as capture:
+                code, version, stderr = await _run_process(
+                    wrapper + [executable, "--version"], cwd=runtime, env=env, timeout=min(timeout, 5), capture=capture
+                )
+                capture.result(code, version, stderr)
+                if code or version.strip() != SUPPORTED_OPENCODE_VERSION:
+                    raise BackendError("unsupported_cli_version")
+            helper = runtime / "relay.py"
+            helper.write_bytes(Path(__file__).with_name("cli_bridge.py").read_bytes())
+            argv = wrapper + [
+                "/usr/bin/python3",
+                str(helper),
+                str(runtime / "endpoint.sock"),
+                str(RELAY_PORT),
+                executable,
+                "run",
+                "--format",
+                "json",
+                "--agent",
+                "build",
+                "--model",
+                "infersplice/" + resolve_model_name(model),
+            ]
+            if model.reasoning_effort:
+                argv += ["--variant", model.reasoning_effort]
+        else:
+            raise BackendError("backend_unavailable")
+        with observe_cli(agent.backend, "agent") as capture:
+            if agent.backend == "opencode":
+                assert endpoint is not None  # Required and checked in the OpenCode branch above.
+                async with _endpoint_relay(endpoint, runtime):
+                    code, stdout, stderr = await _run_process(
+                        argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture
+                    )
+            else:
+                code, stdout, stderr = await _run_process(
+                    argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture
+                )
+            capture.result(code, stdout, stderr)
+            return _parse_cli_output(stdout, agent.backend, code)
+
+
+def _normalize_metrics(metadata: dict[str, Any], backend: str) -> TaskMetricsValues:
+    """Publish bounded observed scalar measurements, never transcript metadata."""
+    source = metadata.get("usage" if backend == "codex" else "tokens")
+    source = source if isinstance(source, dict) else {}
+    mappings: dict[Literal["input_tokens", "output_tokens", "total_tokens", "reasoning_tokens"], str] = {
+        "input_tokens": "input_tokens" if backend == "codex" else "input",
+        "output_tokens": "output_tokens" if backend == "codex" else "output",
+        "total_tokens": "total_tokens" if backend == "codex" else "total",
+        "reasoning_tokens": "reasoning_output_tokens" if backend == "codex" else "reasoning",
+    }
+    result: TaskMetricsValues = {}
+    for target, key in mappings.items():
+        value = source.get(key)
+        if type(value) is int and 0 <= value <= 2**63 - 1:
+            result[target] = value
+    cache = source.get("cache")
+    cached = (
+        source.get("cached_input_tokens")
+        if backend == "codex"
+        else cache.get("read") if isinstance(cache, dict) else None
+    )
+    if type(cached) is int and 0 <= cached <= 2**63 - 1:
+        result["cache_read_tokens"] = cached
+    # Codex input/output counts include their respective cache/reasoning
+    # subsets. OpenCode token conventions differ, so no total is inferred.
+    if backend == "codex" and "total_tokens" not in result and {"input_tokens", "output_tokens"} <= result.keys():
+        total = result["input_tokens"] + result["output_tokens"]
+        if total <= 2**63 - 1:
+            result["total_tokens"] = total
+    cost = metadata.get("cli_cost")
+    if (
+        metadata.get("cli_cost_unit") == "USD"
+        and cost is not None
+        and type(cost) in (int, float)
+        and 0 <= cost <= 1e9
+        and math.isfinite(cost)
+    ):
+        result["cost_usd"] = cost
+    return result
+
+
+def _observed_cli_metrics(events: list[dict[str, Any]], backend: str, malformed: bool) -> TaskMetricsValues:
+    """Keep only complete, bounded usage fields from emitted native events."""
+    if backend == "codex":
+        reports = [event.get("usage") for event in events if event.get("type") == "turn.completed"]
+        metrics = _normalize_metrics({"usage": reports[-1]}, backend) if reports else {}
+        usage = reports[-1] if reports else None
+        invalid_usage = not isinstance(usage, dict) or any(
+            key in usage and (type(usage[key]) is not int or not 0 <= usage[key] <= 2**63 - 1)
+            for key in (
+                "input_tokens",
+                "output_tokens",
+                "total_tokens",
+                "cached_input_tokens",
+                "reasoning_output_tokens",
+            )
+        )
+        if malformed or invalid_usage:
+            metrics.pop("total_tokens", None)
+        return metrics
+    steps = [event.get("part") for event in events if event.get("type") == "step_finish"]
+    if not steps:
+        return {}
+    reports = [part.get("tokens") if isinstance(part, dict) else None for part in steps]
+    invalid_usage = False
+    for report in reports:
+        if not isinstance(report, dict):
+            invalid_usage = True
+            continue
+        for key in ("input", "output", "total", "reasoning"):
+            if key in report and (type(report[key]) is not int or not 0 <= report[key] <= 2**63 - 1):
+                invalid_usage = True
+        if "cache" in report:
+            cache = report["cache"]
+            if not isinstance(cache, dict) or any(
+                key in cache and (type(cache[key]) is not int or not 0 <= cache[key] <= 2**63 - 1)
+                for key in ("read", "write")
+            ):
+                invalid_usage = True
+    tokens: dict[str, Any] = {}
+    for key in ("input", "output", "total", "reasoning", "cache_read"):
+        values = []
+        for report in reports:
+            value = report.get(key) if isinstance(report, dict) else None
+            if key == "cache_read" and isinstance(report, dict):
+                cache = report.get("cache")
+                value = cache.get("read") if isinstance(cache, dict) else None
+            if type(value) is not int or not 0 <= value <= 2**63 - 1:
+                break
+            values.append(value)
+        if len(values) == len(steps) and sum(values) <= 2**63 - 1:
+            if key == "cache_read":
+                tokens["cache"] = {"read": sum(values)}
+            else:
+                tokens[key] = sum(values)
+    if malformed or invalid_usage:
+        tokens.pop("total", None)
+    metadata: dict[str, Any] = {"tokens": tokens}
+    costs = [part.get("cost") if isinstance(part, dict) else None for part in steps]
+    valid_costs: list[int | float] = []
+    for cost in costs:
+        if (
+            not isinstance(cost, (int, float))
+            or isinstance(cost, bool)
+            or not 0 <= cost <= 1e9
+            or not math.isfinite(cost)
+        ):
+            break
+        valid_costs.append(cost)
+    if len(valid_costs) == len(steps):
+        total_cost = sum(valid_costs)
+        if total_cost <= 1e9:
+            metadata.update(cli_cost=total_cost, cli_cost_unit="USD")
+    return _normalize_metrics(metadata, backend)
+
+
+def _parse_cli_output(stdout: str, backend: str, code: int) -> AgentResult:
+    """Classify native failures while retaining safe observed usage, never text."""
+    events: list[dict[str, Any]] = []
+    malformed = False
+    source: CLIFailureSource | None = None
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            malformed = True
+            continue
+        if not isinstance(event, dict):
+            malformed = True
+            continue
+        events.append(event)
+        if event.get("type") in ("error", "turn.failed") and source != "tool_event":
+            source = "error_event"
+        if event.get("type") == "tool_use":
+            part = event.get("part")
+            state = part.get("state") if isinstance(part, dict) else None
+            if isinstance(state, dict) and state.get("status") == "error":
+                source = "tool_event"
+    metrics = _observed_cli_metrics(events, backend, malformed)
+    version = SUPPORTED_CODEX_VERSION if backend == "codex" else SUPPORTED_OPENCODE_VERSION
+
+    def failure(error_code: str, classification: CLIFailureSource) -> BackendError:
+        return BackendError(
+            error_code, metrics=TaskMetrics(**metrics), failure_source=classification, agent_version=version
+        )
+
+    if source is not None or code:
+        raise failure("cli_failed", source or "exit_status")
+    try:
+        answer = final_text(events, backend)
+    except ValueError:
+        raise failure("cli_protocol_error", "protocol") from None
+    return AgentResult(answer, version, metrics)
+
+
+async def run_agent(
+    agent: AgentConfig,
+    prompt: str,
+    workspace: Path,
+    write: bool,
+    model: ModelConfig,
+    timeout: float,
+    endpoint: ResolvedEndpoint | None = None,
+) -> AgentResult:
+    """Apply one total deadline, including startup, probes, and model work."""
+    if os.environ.get("INFERSPLICE_DELEGATION_DEPTH", "0") not in ("", "0"):
+        raise BackendError("recursive_delegation")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise BackendError("timeout")
+    started = time.monotonic()
+    try:
+        run = _run_agent(agent, prompt, workspace, write, model, timeout, endpoint)
+        # ACP owns its execution deadline and releases its session after complete teardown.
+        result = await run if agent.backend == "acp" else await asyncio.wait_for(run, timeout)
+    except asyncio.TimeoutError:
+        raise BackendError("timeout") from None
+    except BackendError as exc:
+        raise BackendError(
+            exc.code,
+            metrics=replace(exc.metrics or TaskMetrics(), backend_roundtrip_ms=(time.monotonic() - started) * 1000),
+            failure_source=exc.failure_source,
+            agent_version=exc.agent_version,
+        ) from None
+    return AgentResult(
+        result.text,
+        result.agent_version,
+        {**result.metrics, "backend_roundtrip_ms": (time.monotonic() - started) * 1000},
+    )

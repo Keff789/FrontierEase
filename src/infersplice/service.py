@@ -1,0 +1,394 @@
+"""Transport-independent operations. All routing choices come from the operator configuration."""
+
+import asyncio
+import os
+import shutil
+import time
+from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Required, TypedDict
+
+from pydantic import ValidationError
+
+from . import api, cli
+from .adapters import AGENT_ROUTES
+from .capabilities import (
+    Capability,
+    Layer,
+    RequirementInput,
+    Requirements,
+    describe_capabilities,
+    match_capabilities,
+    operation_layer,
+)
+from .config import AgentConfig, AppConfig, ModelConfig, resolve_endpoint
+from .diagnostics import TimeoutCapture, capture_timeouts, record_timeout
+from .errors import BackendError
+from .feedback import (
+    Feedback,
+    FeedbackDimension,
+    FeedbackEnumValue,
+    Issue,
+    IssueBasis,
+    IssueCategory,
+    IssueComponent,
+    IssueState,
+)
+from .telemetry import TaskMetrics, TelemetryStore
+
+
+class OperationArguments(TypedDict, total=False):
+    """Client arguments after MCP schema validation."""
+
+    model: str
+    agent: str
+    prompt: Required[str]
+    workspace: str
+    write: bool
+    allow_external: bool
+    confidential: bool
+    required_capabilities: dict[str, RequirementInput]
+    optional_capabilities: dict[str, RequirementInput]
+
+
+class FeedbackArguments(TypedDict, total=False):
+    task_id: Required[str]
+    dimension: Required[FeedbackDimension]
+    value: FeedbackEnumValue
+    count: int
+
+
+class IssueArguments(TypedDict, total=False):
+    task_id: Required[str]
+    category: Required[IssueCategory]
+    basis: Required[IssueBasis]
+    state: IssueState
+    component: IssueComponent
+
+
+class Service:
+    def __init__(self, config: AppConfig, telemetry: TelemetryStore) -> None:
+        self.config = config
+        self.telemetry = telemetry
+        self._active: Counter[str | tuple[str, str]] = Counter()
+        self._workspaces: list[tuple[Path, bool]] = []
+
+    def report_feedback(self, arguments: FeedbackArguments) -> dict[str, Any]:
+        if arguments["dimension"] == "verifier_verdict":
+            raise BackendError("trusted_verifier_required")
+        if ("count" in arguments) == ("value" in arguments):
+            raise BackendError("invalid_feedback")
+        try:
+            value = arguments["count"] if "count" in arguments else arguments["value"]
+            record = self.telemetry.attach_feedback(arguments["task_id"], Feedback(arguments["dimension"], value))
+        except KeyError:
+            raise BackendError("unknown_task") from None
+        except (ValueError, TypeError):
+            raise BackendError("feedback_rejected") from None
+        return {"ok": True, "authority": "caller_reported", "feedback": record.to_dict()}
+
+    def report_issue(self, arguments: IssueArguments) -> dict[str, Any]:
+        try:
+            issue = Issue(
+                arguments["category"],
+                arguments["basis"],
+                arguments.get("state", "unresolved"),
+                arguments.get("component", "unknown"),
+            )
+            record = self.telemetry.attach_issue(arguments["task_id"], issue)
+        except KeyError:
+            raise BackendError("unknown_task") from None
+        except (ValueError, TypeError):
+            raise BackendError("issue_rejected") from None
+        return {"ok": True, "authority": "caller_reported", "issue": record.to_dict()}
+
+    def _model_layers(self, model: ModelConfig) -> list[Layer]:
+        claims = dict(model.capabilities)
+        for name, field in (("tool_calling", "tool_calling"), ("vision", "multimodal")):
+            if field in model.model_fields_set and name not in claims:
+                enabled = model.tool_calling if field == "tool_calling" else model.multimodal
+                claims[name] = Capability(status="supported" if enabled else "unsupported", evidence="configured")
+        layers = [Layer("provider", self.config.providers[model.provider].capabilities)]
+        if model.endpoint is not None:
+            layers.append(Layer("endpoint", self.config.endpoints[model.endpoint].capabilities))
+        layers.append(Layer("model", claims))
+        return layers
+
+    def _check_capabilities(
+        self,
+        args: OperationArguments,
+        operation: str,
+        model: ModelConfig,
+        report: dict[str, Any],
+        agent: AgentConfig | None = None,
+    ) -> None:
+        if "required_capabilities" not in args and "optional_capabilities" not in args:
+            return
+        try:
+            requirements = Requirements.model_validate(
+                {"required": args.get("required_capabilities", {}), "optional": args.get("optional_capabilities", {})}
+            )
+        except ValidationError:
+            raise BackendError("invalid_arguments") from None
+        layers = self._model_layers(model)
+        if agent is not None:
+            layers.append(Layer("agent", agent.capabilities))
+        layers.append(operation_layer(operation, write=args.get("write", False) and self.config.allow_write))
+        report.update(match_capabilities(layers, requirements))
+        if not report["eligible"]:
+            raise BackendError("capability_unavailable")
+
+    def list_models(self) -> dict[str, Any]:
+        models = []
+        for key, model in self.config.models.items():
+            agents = {name: agent for name, agent in self.config.agents.items() if key in agent.models}
+            if model.endpoint is not None:
+                locality = self.config.endpoints[model.endpoint].locality
+            else:
+                locality = (
+                    "local" if agents and all(agent.locality == "local" for agent in agents.values()) else "external"
+                )
+            models.append(
+                {
+                    "id": key,
+                    "model": model.name,
+                    "version": model.version,
+                    "provider": model.provider,
+                    "reasoning_effort": model.reasoning_effort,
+                    "locality": locality,
+                    "endpoint": model.endpoint,
+                    "agents": list(agents),
+                    "ask": model.endpoint is not None and "ask" in model.allowed_tasks,
+                    "capabilities": describe_capabilities(self._model_layers(model)),
+                }
+            )
+        return {"models": models}
+
+    def list_agents(self) -> dict[str, Any]:
+        from .acp_runtime import discover_local_acp
+
+        return {
+            "acp_registry": discover_local_acp(),
+            "agents": [
+                {
+                    "id": key,
+                    "backend": agent.backend,
+                    "locality": agent.locality,
+                    "enabled": agent.enabled,
+                    "models": agent.models,
+                    "capabilities": describe_capabilities([Layer("agent", agent.capabilities)]),
+                    "executable_found": shutil.which(str(agent.executable or agent.backend), path=cli.SAFE_PATH)
+                    is not None,
+                }
+                for key, agent in self.config.agents.items()
+            ],
+        }
+
+    def list_providers(self) -> dict[str, Any]:
+        return {
+            "providers": [
+                {
+                    "id": key,
+                    "protocol": provider.protocol,
+                    "capabilities": describe_capabilities([Layer("provider", provider.capabilities)]),
+                }
+                for key, provider in self.config.providers.items()
+            ]
+        }
+
+    def health_check(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "transport": "stdio",
+            "models": len(self.config.models),
+            "agents": self.list_agents()["agents"],
+            "active": self._active["total"],
+            "max_parallel": self.config.max_parallel,
+            "backend_probe": "configuration_only",
+        }
+
+    @contextmanager
+    def _slot(
+        self, limits: dict[str | tuple[str, str], int], workspace: Path | None = None, write: bool = False
+    ) -> Iterator[None]:
+        # No await between checking a lease and taking it on this event loop.
+        limits = {"total": self.config.max_parallel, **limits}
+        if any(self._active[key] >= limit for key, limit in limits.items()):
+            raise BackendError("busy")
+        if workspace is not None and any(
+            (write or other_write) and (workspace.is_relative_to(path) or path.is_relative_to(workspace))
+            for path, other_write in self._workspaces
+        ):
+            raise BackendError("workspace_busy")
+        self._active.update(limits.keys())
+        if workspace is not None:
+            self._workspaces.append((workspace, write))
+        try:
+            yield
+        finally:
+            self._active.subtract(limits.keys())
+            if workspace is not None:
+                self._workspaces.remove((workspace, write))
+
+    async def execute(self, operation: str, arguments: OperationArguments) -> dict[str, Any]:
+        """Record attempts, including denied requests, without persisting user-supplied payloads."""
+        if operation not in {"ask", "delegate"}:
+            raise BackendError("unknown_operation")
+        with capture_timeouts() as diagnostics:
+            return await self._execute(operation, arguments, diagnostics)
+
+    async def _execute(
+        self, operation: str, arguments: OperationArguments, diagnostics: TimeoutCapture
+    ) -> dict[str, Any]:
+        args = arguments.copy()
+        model_key = args.get("model")
+        agent_key = args.get("agent")
+        agent = self.config.agents.get(agent_key) if agent_key is not None else None
+        if operation == "delegate" and model_key is None and agent and len(agent.models) == 1:
+            model_key = agent.models[0]
+            args["model"] = model_key
+        model = self.config.models.get(model_key) if model_key is not None else None
+        backend: str = agent.backend if operation == "delegate" and agent else "unresolved"
+        if operation == "ask" and model:
+            backend = self.config.providers[model.provider].protocol
+        record = self.telemetry.start_task(
+            backend=backend, model=model_key if model else None, model_version=model.version if model else None
+        )
+        metrics = None
+        agent_version = None
+        status = "failed"
+        error = None
+        error_class = None
+        capability_match: dict[str, Any] = {}
+        try:
+            if os.environ.get("INFERSPLICE_DELEGATION_DEPTH", "0") != "0":
+                raise BackendError("recursive_delegation")
+            if args.pop("confidential", False):
+                args["allow_external"] = False
+            if operation == "ask":
+                if model is None or model.endpoint is None or model_key is None:
+                    raise BackendError("unknown_model" if model is None else "unsupported_protocol")
+                if "ask" not in model.allowed_tasks:
+                    raise BackendError("task_not_allowed")
+                endpoint = self.config.endpoints[model.endpoint]
+                if endpoint.locality != "local" and not args.get("allow_external", False):
+                    raise BackendError("external_denied")
+                self._check_capabilities(args, operation, model, capability_match)
+                with self._slot({("endpoint", model.endpoint): endpoint.max_parallel}):
+                    ask_result = await api.ask(
+                        self.config, model_key, args["prompt"], allow_external=args.get("allow_external", False)
+                    )
+                metrics = TaskMetrics(**ask_result.get("metrics", {}))
+                output = ask_result["result"]
+            else:
+                result = await self._delegate(args, agent, model, capability_match)
+                output = result.text
+                agent_version = result.agent_version
+                metrics = TaskMetrics(**result.metrics)
+            status = "completed"
+            response: dict[str, Any] = {"ok": True, "result": output}
+        except asyncio.CancelledError:
+            status, error = "cancelled", "cancelled"
+            raise
+        except (BackendError, TimeoutError) as exc:
+            error = exc.code if isinstance(exc, BackendError) else "task_timeout"
+            if isinstance(exc, BackendError) and exc.metrics is not None:
+                metrics = exc.metrics
+            if isinstance(exc, BackendError):
+                agent_version = exc.agent_version
+                if exc.failure_source is not None:
+                    error_class = {
+                        "tool_event": "cli_tool_error",
+                        "error_event": "cli_error_event",
+                        "exit_status": "cli_exit_error",
+                        "protocol": "cli_protocol_error",
+                    }[exc.failure_source]
+            if error in {
+                "timeout",
+                "timed_out",
+                "backend_timeout",
+                "connect_timeout",
+                "read_timeout",
+                "inactivity_timeout",
+                "task_timeout",
+            }:
+                status = "timed_out"
+            response = {"ok": False, "error": {"code": error}}
+            if isinstance(exc, BackendError) and exc.failure_source is not None:
+                response["error"]["source"] = exc.failure_source
+        except Exception:
+            error = "internal_error"
+            response = {"ok": False, "error": {"code": error}}
+        finally:
+            final = self.telemetry.finish_task(
+                record.task_id,
+                status=status,
+                error_class=error_class or error,
+                metrics=metrics,
+                agent_version=agent_version,
+                diagnostics=diagnostics,
+            )
+        if capability_match:
+            response["capability_match"] = capability_match
+        return {
+            **response,
+            "task_id": record.task_id,
+            "backend": final.backend,
+            "agent_version": final.agent_version,
+            "delegation_depth": final.delegation_depth,
+            "metrics": final.to_dict()["metrics"],
+        }
+
+    async def _delegate(
+        self,
+        args: OperationArguments,
+        agent: AgentConfig | None,
+        model: ModelConfig | None,
+        capability_match: dict[str, Any],
+    ) -> cli.AgentResult:
+        if not agent or not agent.enabled:
+            raise BackendError("agent_unavailable")
+        workspace = cli.validate_workspace(args["workspace"], tuple(Path(p) for p in self.config.workspaces))
+        write = args.get("write", False)
+        if write and not self.config.allow_write:
+            raise BackendError("permission_denied")
+        allow_external = args.get("allow_external", False)
+        if agent.locality != "local" and not allow_external:
+            raise BackendError("external_denied")
+        if args.get("model") is not None and (not model or args["model"] not in agent.models):
+            raise BackendError("model_not_allowed")
+        if model is None:
+            raise BackendError("model_required")
+        if "delegate" not in model.allowed_tasks or "delegate" not in agent.allowed_tasks:
+            raise BackendError("task_not_allowed")
+        limits: dict[str | tuple[str, str], int] = {("agent", args["agent"]): agent.max_parallel}
+        timeout = min(self.config.timeout_seconds, agent.timeout_seconds)
+        endpoint = None
+        if AGENT_ROUTES[agent.backend].uses_model_endpoint:
+            if model.endpoint is None:
+                raise BackendError("model_required")
+            limits[("endpoint", model.endpoint)] = self.config.endpoints[model.endpoint].max_parallel
+            endpoint = resolve_endpoint(self.config, args["model"], allow_external=allow_external)
+            timeout = min(timeout, endpoint.timeout_seconds)
+        self._check_capabilities(args, "delegate", model, capability_match, agent)
+        with self._slot(limits, workspace, write):
+            started = time.perf_counter()
+            try:
+                run = cli.run_agent(agent, args["prompt"], workspace, write, model, timeout, endpoint=endpoint)
+                if agent.backend == "acp":
+                    return await run
+                return await asyncio.wait_for(run, timeout)
+            except (TimeoutError, BackendError) as exc:
+                if isinstance(exc, BackendError) and exc.code not in {"timeout", "timed_out", "backend_timeout"}:
+                    raise
+                record_timeout("task", "task", timeout)
+                raise BackendError(
+                    "task_timeout",
+                    metrics=(
+                        exc.metrics
+                        if isinstance(exc, BackendError) and exc.metrics is not None
+                        else TaskMetrics(backend_roundtrip_ms=(time.perf_counter() - started) * 1000)
+                    ),
+                ) from None

@@ -339,6 +339,7 @@ class ACPSession:
         handshake_timeout_s: float | None = None,
         auth_method: str | None = None,
         auth_timeout_s: float = _AUTH_TIMEOUT_S,
+        max_journal_bytes: int | None = None,
     ) -> None:
         self._descriptor = descriptor
         self._policy = policy
@@ -427,7 +428,8 @@ class ACPSession:
         # None for a non-sandboxed session, where reads are served anywhere and terminal stays denied. Resolved
         # so the client's path-escape guard compares against a canonical absolute root.
         self._sandbox_root = str(Path(sandbox_root).resolve()) if sandbox_root is not None else None
-        self._journal = EventJournal()
+        self._max_journal_bytes = max_journal_bytes
+        self._journal = EventJournal(max_bytes=self._max_journal_bytes)
         self._client = RutherfordACPClient(
             journal=self._journal, policy=policy, cwd=self._cwd, sandbox_root=self._sandbox_root
         )
@@ -1166,7 +1168,7 @@ class ACPSession:
         """
         if self._conn is None or self._session_id is None:  # pragma: no cover - guarded by open()
             raise RuntimeError("ACPSession.prompt called before a successful open()")
-        self._journal = EventJournal()
+        self._journal = EventJournal(max_bytes=self._max_journal_bytes)
         self._client.journal = self._journal
         start = time.monotonic()
         blocks: list[PromptBlock] = [text_block(text)]
@@ -1209,6 +1211,17 @@ class ACPSession:
             sampler.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await sampler
+        if self._journal.overflowed:
+            return self._stamp(
+                _failed(
+                    self._target,
+                    self._policy,
+                    start,
+                    ErrorCode.ACP_OUTPUT_LIMIT,
+                    "ACP journal exceeded its configured budget",
+                    ReexecutionSafety.AMBIGUOUS,
+                )
+            )
         result = _reduce(
             self._descriptor,
             self._target,
@@ -1481,6 +1494,7 @@ async def run_acp_turn(
     parent_run_id: str | None = None,
     sandbox_root: str | None = None,
     resume_session_id: str | None = None,
+    max_journal_bytes: int | None = None,
 ) -> DelegationResult:
     """Open a one-shot session, run a single prompt turn, and return the normalized result.
 
@@ -1505,6 +1519,7 @@ async def run_acp_turn(
         parent_run_id=parent_run_id,
         sandbox_root=sandbox_root,
         resume_session_id=resume_session_id,
+        max_journal_bytes=max_journal_bytes,
     )
     try:
         async with session:
@@ -1562,6 +1577,7 @@ def _reduce(
         ok=True,
         text=text,
         cost=cost,
+        stop_reason=None if response.stop_reason == "end_turn" else response.stop_reason,
         session_id=session_id,
         duration_s=round(time.monotonic() - start, 3),
         provenance=Provenance(provider=descriptor.provider, model=target.model, confirmed=model_confirmed),

@@ -12,4 +12,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 - Select Rutherford as the primary upstream for the future ACP foundation; retain PAL/OpenClink as conceptual references and require a clean, license-reviewed migration. Design only.
 
-No product release or validated runtime capability is available yet.
+- Integrate vendored Rutherford for read-only ACP delegation and local registry discovery through the native InferSplice MCP server.
+- Port direct inference, Codex and OpenCode adapters, per-endpoint TLS policy, telemetry and feedback, monitoring, and independent verification fixtures into the candidate.
+- Add locked native installation, installed-wheel MCP smoke and deterministic product and Rutherford regression gates.
+
+No release has been published.

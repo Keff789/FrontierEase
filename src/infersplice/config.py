@@ -1,0 +1,500 @@
+"""Validated operator configuration; callers select IDs, never URLs or commands."""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+from collections.abc import Hashable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlsplit, urlunsplit
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from yaml.events import AliasEvent
+from yaml.nodes import MappingNode, Node
+
+from .adapters import AGENT_ROUTES, API_PROTOCOLS, AgentBackend, ProviderProtocol
+from .capabilities import Capability, capability_name
+from .errors import BackendError
+from .monitoring_config import PrometheusCollectorConfig
+
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+_ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
+_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]{0,127})\}\Z")
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+\-]{0,255}\Z")
+_MAX_CONFIG_BYTES = 1_048_576
+
+
+def _default_model_tasks() -> list[Literal["ask", "delegate"]]:
+    return ["ask", "delegate"]
+
+
+def _default_agent_tasks() -> list[Literal["delegate"]]:
+    return ["delegate"]
+
+
+def _identifier(value: str) -> str:
+    if not _ID.fullmatch(value):
+        raise ValueError("Invalid registry identifier")
+    return value
+
+
+def _text(value: str) -> str:
+    if not value or len(value) > 256 or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError("Invalid text")
+    return value
+
+
+def _model_name(value: str) -> str:
+    _text(value)
+    if any(char.isspace() for char in value) or ("$" in value and not _REFERENCE.fullmatch(value)):
+        raise ValueError("Invalid model name")
+    return value
+
+
+def validate_endpoint_url(value: str, locality: str) -> str:
+    """Normalize localhost to a literal address; local routes never perform DNS."""
+    if not isinstance(value, str) or not value or len(value) > 2048:
+        raise ValueError("Invalid endpoint")
+    if not value.isascii() or any(char.isspace() or ord(char) < 32 for char in value) or "\\" in value:
+        raise ValueError("Invalid endpoint")
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Invalid endpoint")
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise ValueError("Endpoint credentials, query strings and fragments are forbidden")
+    if parsed.port is not None and not 1 <= parsed.port <= 65535:
+        raise ValueError("Invalid endpoint port")
+    hostname = parsed.hostname
+    if "%" in hostname or parsed.path.startswith("//"):
+        raise ValueError("Invalid endpoint")
+    if locality == "local":
+        if hostname == "localhost":
+            hostname = "127.0.0.1"
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            raise ValueError("Local endpoints require a loopback literal address") from None
+        if not address.is_loopback:
+            raise ValueError("Local endpoints require a loopback literal address")
+    elif parsed.scheme != "https":
+        raise ValueError("External endpoints require HTTPS")
+    authority = f"[{hostname}]" if ":" in hostname else hostname
+    if parsed.port is not None:
+        authority += f":{parsed.port}"
+    return urlunsplit((parsed.scheme, authority, parsed.path.rstrip("/"), "", ""))
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class _CapableRecord(_Record):
+    capabilities: dict[str, Capability] = Field(default_factory=dict, max_length=64)
+
+    @field_validator("capabilities")
+    @classmethod
+    def valid_capabilities(cls, value: dict[str, Capability]) -> dict[str, Capability]:
+        for name in value:
+            capability_name(name)
+        return value
+
+
+class ProviderConfig(_CapableRecord):
+    name: str | None = None
+    protocol: ProviderProtocol = "openai-compatible"
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value: str | None) -> str | None:
+        return _text(value) if value is not None else None
+
+
+class EndpointConfig(_CapableRecord):
+    provider: str
+    base_url: str = Field(repr=False)
+    locality: Literal["local", "external"] = "local"
+    api_key_env: str | None = Field(default=None, repr=False)
+    tls_mode: Literal["verify", "pinned", "insecure-development"] = "verify"
+    verify_ssl: bool | None = None
+    ca_file_env: str | None = Field(default=None, repr=False)
+    certificate_sha256_env: str | None = Field(default=None, repr=False)
+    insecure_tls_consent_env: str | None = Field(default=None, repr=False)
+    timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
+    connect_timeout_seconds: float | None = Field(default=None, gt=0, le=3600, allow_inf_nan=False)
+    read_timeout_seconds: float | None = Field(default=None, gt=0, le=3600, allow_inf_nan=False)
+    inactivity_timeout_seconds: float | None = Field(default=None, gt=0, le=3600, allow_inf_nan=False)
+    max_parallel: int = Field(default=2, ge=1, le=64)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_tls_alias(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            if value.get("verify_ssl") is False:
+                if value.get("tls_mode", "insecure-development") != "insecure-development":
+                    raise ValueError("Conflicting TLS settings")
+                return {**value, "tls_mode": "insecure-development"}
+            if value.get("verify_ssl") is True and value.get("tls_mode") == "insecure-development":
+                raise ValueError("Conflicting TLS settings")
+        return value
+
+    @field_validator("provider")
+    @classmethod
+    def valid_provider(cls, value: str) -> str:
+        return _identifier(value)
+
+    @field_validator("api_key_env", "ca_file_env", "certificate_sha256_env", "insecure_tls_consent_env")
+    @classmethod
+    def valid_env(cls, value: str | None) -> str | None:
+        if value is not None and not _ENV.fullmatch(value):
+            raise ValueError("Invalid environment variable reference")
+        return value
+
+    @model_validator(mode="after")
+    def valid_url(self) -> EndpointConfig:
+        if not _REFERENCE.fullmatch(self.base_url):
+            validate_endpoint_url(self.base_url, self.locality)
+            if self.base_url.startswith("http:") and (
+                self.ca_file_env
+                or self.tls_mode != "verify"
+                or self.certificate_sha256_env
+                or self.insecure_tls_consent_env
+            ):
+                raise ValueError("TLS settings require HTTPS")
+        if self.tls_mode == "pinned":
+            if not self.ca_file_env or not self.certificate_sha256_env or self.insecure_tls_consent_env:
+                raise ValueError("Pinned TLS requires a certificate file and fingerprint reference")
+        elif self.certificate_sha256_env:
+            raise ValueError("Certificate fingerprint requires pinned TLS")
+        if self.tls_mode == "insecure-development":
+            if self.ca_file_env:
+                raise ValueError("Insecure development TLS cannot use custom trust")
+        elif self.insecure_tls_consent_env:
+            raise ValueError("Insecure TLS consent requires insecure development mode")
+        return self
+
+
+class ModelConfig(_CapableRecord):
+    name: str
+    provider: str
+    endpoint: str | None = None
+    display_name: str | None = None
+    version: str | None = None
+    context_window: int | None = Field(default=None, ge=1, le=9_223_372_036_854_775_807)
+    max_output_tokens: int = Field(default=1024, ge=1, le=1_048_576)
+    reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh", "max", "none"] | None = None
+    tool_calling: bool = False
+    multimodal: bool = False
+    allowed_tasks: list[Literal["ask", "delegate"]] = Field(default_factory=_default_model_tasks)
+    input_cost_per_million: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    output_cost_per_million: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+    @field_validator("name")
+    @classmethod
+    def valid_model_name(cls, value: str) -> str:
+        return _model_name(value)
+
+    @field_validator("provider", "endpoint")
+    @classmethod
+    def valid_reference(cls, value: str | None) -> str | None:
+        return _identifier(value) if value is not None else None
+
+    @field_validator("display_name")
+    @classmethod
+    def valid_text(cls, value: str | None) -> str | None:
+        return _text(value) if value is not None else None
+
+    @field_validator("version")
+    @classmethod
+    def valid_version(cls, value: str | None) -> str | None:
+        if value is not None and not _VERSION.fullmatch(value):
+            raise ValueError("Version must be a bounded metadata identifier")
+        return value
+
+    @model_validator(mode="after")
+    def valid_tokens(self) -> ModelConfig:
+        if self.context_window is not None and self.max_output_tokens > self.context_window:
+            raise ValueError("Output limit exceeds context window")
+        return self
+
+    @model_validator(mode="after")
+    def consistent_legacy_capabilities(self) -> ModelConfig:
+        for name, enabled in (("tool_calling", self.tool_calling), ("multimodal", self.multimodal)):
+            capability = self.capabilities.get(name)
+            if name in self.model_fields_set and capability is not None and capability.status != "unknown":
+                if (capability.status == "supported") != enabled:
+                    raise ValueError("Legacy flag conflicts with explicit capability evidence")
+        return self
+
+
+class AgentConfig(_CapableRecord):
+    backend: AgentBackend
+    executable: str | None = None
+    acp_args: list[str] = Field(default_factory=list, max_length=32, repr=False)
+    acp_executable_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
+    models: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    locality: Literal["local", "external"] = "external"
+    timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
+    max_parallel: int = Field(default=1, ge=1, le=64)
+    allowed_tasks: list[Literal["delegate"]] = Field(default_factory=_default_agent_tasks)
+
+    @field_validator("executable")
+    @classmethod
+    def valid_executable(cls, value: str | None) -> str | None:
+        if value is not None and (not Path(value).is_absolute() or any(ord(char) < 32 for char in value)):
+            raise ValueError("Executable must be an absolute operator-controlled path")
+        return value
+
+    @field_validator("models")
+    @classmethod
+    def valid_models(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("Duplicate model reference")
+        for item in value:
+            _identifier(item)
+        return value
+
+    @model_validator(mode="after")
+    def valid_locality(self) -> AgentConfig:
+        if AGENT_ROUTES[self.backend].external_only and self.locality != "external":
+            raise ValueError("This agent requires explicit external permission")
+        if self.backend == "acp":
+            if self.locality != "local" or self.executable is None or self.acp_executable_sha256 is None:
+                raise ValueError("ACP requires a pinned local executable")
+            if any(not arg or len(arg) > 1024 or any(ord(char) < 32 for char in arg) for arg in self.acp_args):
+                raise ValueError("Invalid ACP arguments")
+        elif self.acp_args or self.acp_executable_sha256:
+            raise ValueError("ACP launch settings require the ACP backend")
+        return self
+
+
+class AppConfig(_Record):
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)
+    endpoints: dict[str, EndpointConfig] = Field(default_factory=dict)
+    models: dict[str, ModelConfig] = Field(default_factory=dict)
+    agents: dict[str, AgentConfig] = Field(default_factory=dict)
+    monitoring: dict[str, PrometheusCollectorConfig] = Field(default_factory=dict)
+    workspaces: list[Path] = Field(default_factory=list)
+    allow_write: bool = False
+    max_parallel: int = Field(default=2, ge=1, le=64)
+    timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
+
+    @field_validator("workspaces", mode="before")
+    @classmethod
+    def valid_workspaces(cls, value: object) -> list[Path]:
+        if not isinstance(value, list):
+            raise ValueError("Workspaces must be a list")
+        paths = []
+        for item in value:
+            if not isinstance(item, (str, Path)) or not Path(item).is_absolute():
+                raise ValueError("Workspaces require absolute paths")
+            paths.append(Path(item))
+        if len(set(paths)) != len(paths):
+            raise ValueError("Duplicate workspace")
+        return paths
+
+    @model_validator(mode="after")
+    def valid_routes(self) -> AppConfig:
+        for registry in (self.providers, self.endpoints, self.models, self.agents):
+            for key in registry:
+                _identifier(key)
+        for endpoint in self.endpoints.values():
+            if endpoint.provider not in self.providers:
+                raise ValueError("Unknown endpoint provider")
+            if self.providers[endpoint.provider].protocol not in API_PROTOCOLS:
+                raise ValueError("Endpoint requires a supported API protocol")
+        for key, collector in self.monitoring.items():
+            _identifier(key)
+            if collector.endpoint not in self.endpoints:
+                raise ValueError("Unknown monitoring endpoint")
+        for model in self.models.values():
+            if model.provider not in self.providers:
+                raise ValueError("Unknown model provider")
+            if model.endpoint is not None:
+                if model.endpoint not in self.endpoints:
+                    raise ValueError("Unknown model endpoint")
+                if self.endpoints[model.endpoint].provider != model.provider:
+                    raise ValueError("Model and endpoint providers differ")
+            elif self.providers[model.provider].protocol in API_PROTOCOLS:
+                raise ValueError("API models require an endpoint")
+        for agent in self.agents.values():
+            route = AGENT_ROUTES[agent.backend]
+            if route.uses_model_endpoint and not agent.models:
+                raise ValueError("This agent requires explicit model routes")
+            for model_id in agent.models:
+                if model_id not in self.models:
+                    raise ValueError("Unknown agent model")
+                model = self.models[model_id]
+                if route.uses_model_endpoint:
+                    if model.endpoint is None or self.endpoints[model.endpoint].locality != agent.locality:
+                        raise ValueError("Agent and endpoint locality differ")
+                elif model.endpoint is not None:
+                    raise ValueError("This agent requires a CLI model without an API endpoint")
+        return self
+
+
+class _StrictSafeLoader(yaml.SafeLoader):
+    """Reject duplicate keys, aliases and unreasonably nested YAML."""
+
+    def __init__(self, stream: str) -> None:
+        super().__init__(stream)
+        self._depth = 0
+        self._nodes = 0
+
+    def compose_node(self, parent: Node | None, index: Any) -> Node | None:
+        self._depth += 1
+        self._nodes += 1
+        try:
+            if self.check_event(AliasEvent) or self._depth > 32 or self._nodes > 20_000:
+                raise ValueError("YAML aliases or excessive nesting are forbidden")
+            return super().compose_node(parent, index)
+        finally:
+            self._depth -= 1
+
+    def construct_mapping(self, node: MappingNode, deep: bool = False) -> dict[Hashable, object]:
+        result: dict[Hashable, object] = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str) or key in result:
+                raise ValueError("YAML mapping keys must be unique strings")
+            result[key] = self.construct_object(value_node, deep=deep)
+        return result
+
+
+def load_config(path: Path | str | None = None) -> AppConfig:
+    """Read explicit YAML (or JSON); without a path, start with empty registries.
+
+    Environment placeholders remain unresolved until the selected route is invoked.
+    Validation errors deliberately omit input values, paths and parser excerpts.
+    """
+    selected = path if path is not None else os.environ.get("INFERSPLICE_CONFIG")
+    if selected is None:
+        return AppConfig()
+    try:
+        with Path(selected).open("rb") as source:
+            raw = source.read(_MAX_CONFIG_BYTES + 1)
+        if len(raw) > _MAX_CONFIG_BYTES:
+            raise ValueError("Config too large")
+        # SafeLoader subclass also rejects aliases, duplicate keys and excessive depth.
+        data = yaml.load(raw.decode("utf-8"), Loader=_StrictSafeLoader)  # nosec B506
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise ValueError("Config must be a mapping")
+        return AppConfig.model_validate(data)
+    except FileNotFoundError:
+        raise BackendError("config_not_found") from None
+    except (OSError, UnicodeError, yaml.YAMLError, ValidationError, ValueError, RecursionError, TypeError):
+        raise BackendError("invalid_config") from None
+
+
+def resolve_model_name(model: ModelConfig) -> str:
+    reference = _REFERENCE.fullmatch(model.name)
+    value = os.environ.get(reference.group(1), "") if reference else model.name
+    try:
+        return _model_name(value)
+    except ValueError:
+        raise BackendError("missing_model_name" if not value else "invalid_model_name") from None
+
+
+@dataclass(frozen=True)
+class ResolvedEndpoint:
+    provider_id: str
+    base_url: str = field(repr=False)
+    api_key: str | None = field(repr=False)
+    locality: str
+    timeout_seconds: float
+    ca_file: Path | None = field(default=None, repr=False)
+    tls_mode: Literal["verify", "pinned", "insecure-development"] = "verify"
+    certificate_sha256: str | None = field(default=None, repr=False)
+    # None means the operator did not configure an additional environment gate.
+    insecure_tls_consent: bool | None = field(default=None, repr=False)
+    connect_timeout_seconds: float | None = None
+    read_timeout_seconds: float | None = None
+    inactivity_timeout_seconds: float | None = None
+
+
+def resolve_endpoint(config: AppConfig, model_id: str, *, allow_external: bool = False) -> ResolvedEndpoint:
+    model = config.models.get(model_id)
+    if model is None:
+        raise BackendError("unknown_model")
+    if model.endpoint is None:
+        raise BackendError("unsupported_backend")
+    return resolve_endpoint_id(config, model.endpoint, allow_external=allow_external)
+
+
+def resolve_endpoint_id(config: AppConfig, endpoint_id: str, *, allow_external: bool = False) -> ResolvedEndpoint:
+    """Resolve one explicit route, shared by inference and optional monitoring."""
+    endpoint = config.endpoints.get(endpoint_id)
+    if endpoint is None:
+        raise BackendError("unknown_endpoint")
+    if endpoint.locality == "external" and allow_external is not True:
+        raise BackendError("external_permission_required")
+    reference = _REFERENCE.fullmatch(endpoint.base_url)
+    raw_url = os.environ.get(reference.group(1), "") if reference else endpoint.base_url
+    if not raw_url:
+        raise BackendError("missing_endpoint")
+    try:
+        base_url = validate_endpoint_url(raw_url, endpoint.locality)
+    except ValueError:
+        raise BackendError("invalid_endpoint") from None
+    api_key = os.environ.get(endpoint.api_key_env) if endpoint.api_key_env else None
+    if endpoint.api_key_env and not api_key:
+        raise BackendError("missing_credentials")
+    if api_key is not None and (len(api_key) > 16_384 or any(ord(char) < 33 or ord(char) > 126 for char in api_key)):
+        raise BackendError("invalid_credentials")
+    if urlsplit(base_url).scheme != "https" and (
+        endpoint.ca_file_env
+        or endpoint.tls_mode != "verify"
+        or endpoint.certificate_sha256_env
+        or endpoint.insecure_tls_consent_env
+    ):
+        raise BackendError("invalid_endpoint")
+    ca_file = None
+    if endpoint.ca_file_env:
+        raw_ca = os.environ.get(endpoint.ca_file_env, "")
+        if not raw_ca:
+            raise BackendError("missing_ca_file")
+        try:
+            ca_file = Path(raw_ca)
+            if (
+                len(raw_ca) > 4096
+                or any(ord(char) < 32 or ord(char) == 127 for char in raw_ca)
+                or not ca_file.is_absolute()
+                or not ca_file.is_file()
+            ):
+                raise ValueError("Invalid trust file")
+            ca_file = ca_file.resolve(strict=True)
+        except (OSError, ValueError, RuntimeError):
+            raise BackendError("invalid_ca_file") from None
+    certificate_sha256 = None
+    if endpoint.certificate_sha256_env:
+        certificate_sha256 = os.environ.get(endpoint.certificate_sha256_env, "")
+        if not certificate_sha256:
+            raise BackendError("missing_certificate_pin")
+        if not re.fullmatch(r"[A-Fa-f0-9]{64}", certificate_sha256):
+            raise BackendError("invalid_certificate_pin")
+        certificate_sha256 = certificate_sha256.lower()
+    insecure_tls_consent = None
+    if endpoint.tls_mode == "insecure-development" and endpoint.insecure_tls_consent_env is not None:
+        insecure_tls_consent = os.environ.get(endpoint.insecure_tls_consent_env) == "true"
+        if not insecure_tls_consent:
+            raise BackendError("insecure_tls_consent_required")
+    return ResolvedEndpoint(
+        endpoint.provider,
+        base_url,
+        api_key,
+        endpoint.locality,
+        endpoint.timeout_seconds,
+        ca_file,
+        endpoint.tls_mode,
+        certificate_sha256,
+        insecure_tls_consent,
+        endpoint.connect_timeout_seconds or endpoint.timeout_seconds,
+        endpoint.read_timeout_seconds or endpoint.timeout_seconds,
+        endpoint.inactivity_timeout_seconds or endpoint.timeout_seconds,
+    )

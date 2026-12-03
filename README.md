@@ -4,7 +4,7 @@
 
 InferSplice is an early-stage open-source project for delegating software engineering tasks across local models, hosted model APIs and existing coding agents through the Model Context Protocol (MCP).
 
-> **Project status: pre-alpha / development.** The product is not yet available for installation. The architecture and capabilities below describe the intended design, not implemented or validated functionality.
+> **Project status: pre-alpha / development.** This branch provides a locally installable foundation candidate. The roadmap tracks release gates and future capabilities.
 
 ## Why InferSplice?
 
@@ -52,7 +52,14 @@ For the detailed design, see [Architecture and vision](docs/architecture.md).
 
 ## Getting started
 
-Installation instructions and verified integration examples will be published after the first working prototype. No package or release is currently advertised.
+The local candidate has been verified on Linux with Python 3.11 and 3.12. OpenCode and explicitly configured local ACP agents require Bubblewrap. Install from this checkout with [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv sync --locked
+uv run --locked infersplice --help
+```
+
+Configure one MCP stdio server with the executable `.venv/bin/infersplice` from this checkout. Pass `--config` with the absolute path of a local copy of the [sample configuration](examples/infersplice.yaml). The server starts with zero configured routes when no configuration is supplied. Run it as an unprivileged user. The [Rutherford integration decision](docs/rutherford.md) describes the active compatibility paths and release gates.
 
 ## Project documentation
 
@@ -66,4 +73,4 @@ Installation instructions and verified integration examples will be published af
 
 ## License and upstream
 
-[Rutherford](https://github.com/chapmanjw/rutherford-mcp-server) (MIT) is the selected primary upstream for the planned MCP/ACP agent foundation. InferSplice adds direct inference, independent verification, telemetry and resource-aware orchestration. PAL and OpenClink remain conceptual references. The migration is planned, not implemented. Upstream selection, license compatibility and attribution must be verified before importing code. No new license grant is asserted by this planning README.
+InferSplice integrates the MIT-licensed [Rutherford](https://github.com/chapmanjw/rutherford-mcp-server) source for ACP. The pinned revision, file provenance and integration changes are documented in the [Rutherford integration decision](docs/rutherford.md). The [upstream MIT notice](third-party/rutherford/LICENSE) applies to Rutherford files. Product-level publication remains subject to provenance and dependency review.

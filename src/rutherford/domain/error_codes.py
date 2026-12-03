@@ -108,5 +108,7 @@ class ErrorCode(StrEnum):
     #: An error surfaced from the ACP connection after the prompt was accepted (a transport drop, a protocol
     #: error mid-turn). Ambiguous, so NOT re-execution-safe by default.
     ACP_TURN_ERROR = "ACP_TURN_ERROR"
+    #: The client reached its configured ACP journal budget.
+    ACP_OUTPUT_LIMIT = "ACP_OUTPUT_LIMIT"
     #: An unexpected internal error.
     INTERNAL = "INTERNAL"

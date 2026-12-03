@@ -43,9 +43,23 @@ class EventJournal:
     """The ordered journal of one turn. Appended to as the stream arrives; reduced after it ends."""
 
     events: list[JournalEvent] = field(default_factory=list)
+    max_bytes: int | None = None
+    overflowed: bool = field(default=False, init=False)
+    _bytes: int = field(default=0, init=False, repr=False)
 
     def append(self, event: JournalEvent) -> None:
         """Record one event in arrival order."""
+        if self.max_bytes is not None:
+            if self.overflowed:
+                return
+            # Charge for entries and metadata as well as message and reasoning text.
+            self._bytes += 256 + sum(
+                len(value.encode("utf-8", errors="replace"))
+                for value in (event.kind, event.text, event.detail, event.tool_call_id or "", event.status or "")
+            )
+            if self._bytes > self.max_bytes:
+                self.overflowed = True
+                return
         self.events.append(event)
 
     def message_text(self) -> str:
