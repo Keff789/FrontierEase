@@ -66,4 +66,4 @@ Installation instructions and verified integration examples will be published af
 
 ## License and upstream
 
-The implementation is intended to build on existing open-source work where appropriate. Upstream selection, license compatibility and attribution must be verified before importing code. No new license grant is asserted by this planning README.
+[Rutherford](https://github.com/chapmanjw/rutherford-mcp-server) (MIT) is the selected primary upstream for the planned MCP/ACP agent foundation. InferSplice adds direct inference, independent verification, telemetry and resource-aware orchestration. PAL and OpenClink remain conceptual references. The migration is planned, not implemented. Upstream selection, license compatibility and attribution must be verified before importing code. No new license grant is asserted by this planning README.
