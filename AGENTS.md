@@ -12,6 +12,10 @@ Applies to all human and AI-assisted changes. Read [CONTRIBUTING.md](CONTRIBUTIN
 - Use Conventional Commits; update documentation and Unreleased changelog for user-visible changes. No fabricated badges, coverage, metrics or progress.
 - Use deterministic mocks in default CI. Real models, external credentials and expensive benchmarks are opt-in only.
 
+## Reuse and connectivity
+
+Prefer maintained, license-compatible SDKs and isolated components over reimplementing protocols. Assess ACP SDK, Rutherford, ACP Gateway and MCP-ACP Bridge for agent transport/discovery; evaluate other libraries only when relevant to the milestone. Pin and verify exact revisions, file-level licensing, copyright/NOTICE, dependencies, security and provenance; record reuse decisions in ADRs. Do not import license-uncertain code or noncommercial/enterprise/copyleft components without separate review and approval. Preserve existing client logins via official interfaces, direct inference and generic open-weight runtime support. Complete and review the current stabilization iteration before deciding on foundation migration; do not infer authorization to start future milestones from this design.
+
 ## Dogfooding
 
 When a verified InferSplice installation and an authorized backend are available, use it for suitable, bounded development subtasks. Start with small tests, analysis, documentation and isolated code changes; independently inspect the diff and run verifiers. Record accepted, partially accepted, rejected or unevaluated outcomes and suspected issues through the feedback interface when available. Do not silently hide retries, fallback, manual fixes or failed attempts. Do not delegate secret-bearing or unauthorized data. Keep local traces and environment details out of Git. Separate observations from hypotheses; turn reproducible product defects into regression tests and reviewable changes. Never modify the running service automatically in response to feedback, bypass policy or require paid model calls in default CI.

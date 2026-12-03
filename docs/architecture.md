@@ -19,6 +19,20 @@ Initial tools: list_models, list_agents, ask, delegate, health_check. Later: cap
 
 Native first: ordinary user, isolated Python environment, no containers required for server. Containers may be used for reproducible benchmark environments. No public endpoint in MVP. Official subscription-backed CLI authentication is distinct from API credentials.
 
+## Hybrid delegation and simple onboarding
+
+The primary use case is offloading appropriate work from premium coding subscriptions to other existing authorized subscriptions and open-weight models without assuming a net saving. Users bring their own agents and endpoints; InferSplice exposes both through one MCP tool surface.
+
+- MCP is the caller-facing tool interface. ACP is the preferred candidate for controlling external agent sessions, not a raw inference protocol. Official headless CLI and SDK adapters remain valid alternatives.
+- A subscription-backed agent manages its own login and model selection. No duplicate provider key, token extraction, private endpoint reuse or conversion of subscription access into a raw model proxy. Verify current provider terms and supported interfaces.
+- A self-hosted or hosted open-weight model can be used via an existing configurable ACP/headless runtime (e.g. OpenCode, Goose or Qwen Code) when the model, endpoint and tools are compatible. Model weights alone are not a coding agent. Retain the direct inference adapter for lightweight consultation, including models without tool calling.
+- Discover trusted installed executables, versions, protocols, advertised model choices and authentication state where officially available. Distinguish installed, unknown authentication, login required, reachable, verified and explicitly enabled. No paid probes or new installs without permission.
+- Target a minimal setup workflow: install InferSplice, discover/select agents, use each vendor's official login where needed, add an authorized custom model endpoint where needed, and register one MCP server with the caller. Generate configuration with review, preserve existing client settings and provide diagnostics. A declarative agent registry should minimize per-agent code and allow manual overrides. The ACP registry is an optional discovery source, not a trust or authorization boundary.
+
+### Reuse and alternative foundations
+
+Evaluate the [official ACP Python SDK](https://github.com/agentclientprotocol/python-sdk) and [ACP registry](https://agentclientprotocol.com/get-started/registry), [Rutherford](https://github.com/chapmanjw/rutherford-mcp-server), [ACP Gateway](https://github.com/creverse-ai-lab/agent_gateway) and [MCP-ACP Bridge](https://github.com/theorionic/mcp-acp-bridge). Rutherford documents local models via agent runtimes and automatic Ollama/LM Studio discovery; the other bridges expose generic ACP agents, so configured OpenCode is a candidate route. None is independently validated against our requirements yet. Compare the existing implementation plus SDK, selected reusable components, and a replacement agent-transport foundation. Preserve independently developed InferSplice capabilities; do not replace the current foundation or import code until review establishes provenance, license compatibility, security, maintainability and measured migration cost. Review after the ongoing stabilization work completes.
+
 ## Universal adapter contracts
 
 Keep inference, agent runtime, telemetry, execution and verification as logically separate, optional extension points. The core must operate on capabilities rather than provider names; distinguish configured, advertised, verified and unknown capabilities. Validate compatibility across actual model, protocol, runtime and execution policy. The first self-hosted deployment is a test fixture, not a product-specific architecture. Prefer existing standards and libraries; do not require a separate service per adapter. Optional telemetry must not block inference.

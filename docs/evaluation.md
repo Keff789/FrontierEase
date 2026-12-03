@@ -44,6 +44,10 @@ Record unique task IDs and parent links, timestamps, model/backend/runtime versi
 
 Mock-based protocol, permission, timeout and fault tests run on every PR. Real model integration and Harbor experiments are explicit opt-in, with budgets and approved data routing. Public CI must not contact private inference endpoints.
 
+## Hybrid subscription and open-weight delegation evaluation
+
+Compare premium-agent-only execution with explicit delegation to authorized existing subscription-backed agents, configurable open-weight agent runtimes and mixed workflows. Compare direct runtime execution against ACP/MCP-mediated execution using identical model/runtime settings where feasible. Record independent task resolution, caller preparation/review/rework, failed attempts, premium-agent token or quota consumption where officially observable, worker consumption and marginal spend, total latency and measured local energy. Distinguish fixed subscription fees from incremental costs; do not claim quota savings from token counts when the provider's quota accounting is unknown. A successful delegation is not proof of net savings. Test setup effort separately: manual configuration steps, supported-client login reuse, time to first verified task and failure recovery. These comparisons inform later routing; no automatic optimization required in the current MVP.
+
 ## Future routing and cost evaluation
 
 Compare explicit/manual routing, deterministic rules, optional LLM-assisted routing and later adaptive routing using matched tasks, model versions, budgets and verifiers. Record quality, latency, provider usage, estimated and reconciled monetary cost, quota consumption and locally measured energy separately. Include routing-model calls, planning, retries, failures, verification and rework in total workflow cost. Compare cost per resolved task and verified success at equal budgets; report coverage and uncertainty rather than inventing prices or subscription-equivalent token rates. Do not claim that a lower token price improves end-to-end efficiency without evidence.

@@ -18,6 +18,10 @@ Self-hosted describes operation, not network locality or trust. Distinguish loop
 
 Keep real endpoints, credentials, private paths and raw diagnostic artifacts outside public Git, including history, issues and CI artifacts. Telemetry and free-text feedback are potentially sensitive and untrusted: validate, bound, redact and restrict access; use local storage and configurable retention/deletion. Disable raw prompt, response, reasoning and source capture by default. No automatic external reporting or code changes from feedback.
 
+## Agent discovery and client-managed authentication
+
+Installed or discoverable agents are not automatically trusted or enabled. Launch only approved executable paths and pinned, reviewed adapters; no unapproved registry-driven installs, paid health probes or credential extraction. Use vendor-supported login and execution modes under applicable terms, with explicit account/authentication and billing selection where possible. Do not silently fall back from subscriptions to paid APIs or local workloads to cloud models. Treat ACP messages, permission requests and agent outputs as untrusted; enforce workspace, tool, process and network policies independently of agent claims. Fail closed when required isolation cannot be enforced. Generated configuration must preserve existing user settings unless explicitly approved.
+
 ## Future billing and routing permissions
 
 An inference credential is not authorization for administrative billing access or autonomous model calls. Use distinct least-privilege read-only billing references where supported; never expose keys to a routing model. Routing advisers are disabled by default and may receive only authorized, minimized task information. Validate proposals outside the model against hard permissions, destination constraints and budgets. Bound recursion, concurrent reservations and adviser calls; treat unknown/stale costs or quotas conservatively. Never silently switch to a paid or external backend, or claim hard spending guarantees for opaque third-party CLIs.
