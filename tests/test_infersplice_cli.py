@@ -75,8 +75,8 @@ def _process_stopped(pid):
         return True
 
 
-@pytest.mark.parametrize("mode", ["timeout", "cancel", "normal"])
-def test_process_group_cleanup_reaches_stubborn_descendant(tmp_path, mode):
+@pytest.mark.parametrize("mode", ["timeout", "cancel", "repeat_cancel", "normal"])
+def test_process_group_cleanup_reaches_stubborn_descendant(tmp_path, mode, monkeypatch):
     marker = tmp_path / "pid"
     script = (
         "import subprocess,sys,time; "
@@ -86,6 +86,16 @@ def test_process_group_cleanup_reaches_stubborn_descendant(tmp_path, mode):
     )
 
     async def execute():
+        started_cleanup, release_cleanup = asyncio.Event(), asyncio.Event()
+        if mode == "repeat_cancel":
+            real_kill = cli._kill_group
+
+            async def delay_kill(process):
+                started_cleanup.set()
+                await release_cleanup.wait()
+                await real_kill(process)
+
+            monkeypatch.setattr(cli, "_kill_group", delay_kill)
         task = asyncio.create_task(
             cli._run_process(
                 [sys.executable, "-c", script, str(marker)],
@@ -94,13 +104,21 @@ def test_process_group_cleanup_reaches_stubborn_descendant(tmp_path, mode):
                 timeout=0.4 if mode == "timeout" else 3,
             )
         )
-        if mode == "cancel":
+        if mode in {"cancel", "repeat_cancel"}:
             for _ in range(100):
                 if marker.exists():
                     break
                 await asyncio.sleep(0.01)
             assert marker.exists()
             task.cancel()
+            if mode == "repeat_cancel":
+                await asyncio.wait_for(started_cleanup.wait(), 2)
+                try:
+                    task.cancel()
+                    await asyncio.sleep(0)
+                    assert not task.done()
+                finally:
+                    release_cleanup.set()
             with pytest.raises(asyncio.CancelledError):
                 await task
         elif mode == "timeout":
@@ -383,3 +401,43 @@ def test_large_writer_releases_pipes_after_exceeding_limit(tmp_path, monkeypatch
                 timeout=2,
             )
         )
+
+
+async def test_opencode_connection_refusal_stops_waiting_for_cli_retry(tmp_path, monkeypatch):
+    import socket
+
+    from infersplice.diagnostics import capture_timeouts
+
+    with socket.socket() as refused:
+        refused.bind(("127.0.0.1", 0))
+        port = refused.getsockname()[1]
+        endpoint = ResolvedEndpoint("test", f"http://127.0.0.1:{port}/v1", None, "local", 600)
+        agent = AgentConfig(backend="opencode", models=["test"], executable=sys.executable, locality="local")
+        model = ModelConfig(name="fixture", provider="test", endpoint="test")
+        stopped = asyncio.Event()
+        monkeypatch.setattr(cli, "_bwrap_command", lambda *args: [])
+
+        async def fake_child(argv, *, cwd, **kwargs):
+            if argv[-1] == "/bin/true":
+                return 0, "", ""
+            if argv[-1] == "--version":
+                return 0, cli.SUPPORTED_OPENCODE_VERSION, ""
+            relay_path = next(argument for argument in argv if argument.endswith("/endpoint.sock"))
+            reader, writer = await asyncio.open_unix_connection(relay_path)
+            try:
+                writer.write(b"POST /v1/chat/completions HTTP/1.1\r\nHost: synthetic\r\nContent-Length: 2\r\n\r\n{}")
+                await writer.drain()
+                assert await reader.read() == b""
+                await asyncio.Event().wait()  # A retry delay in a CLI must not hold the caller until task deadline.
+            finally:
+                writer.close()
+                await writer.wait_closed()
+                stopped.set()
+
+        monkeypatch.setattr(cli, "_run_process", fake_child)
+        with capture_timeouts() as trace:
+            async with asyncio.timeout(3):
+                with pytest.raises(BackendError, match="backend_unreachable"):
+                    await cli.run_agent(agent, "synthetic", tmp_path, False, model, 600, endpoint)
+        assert stopped.is_set()
+        assert (trace.http_attempts, trace.http_headers) == (1, 0)

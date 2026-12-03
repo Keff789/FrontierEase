@@ -87,6 +87,12 @@ class JobRecord:
         return self.status in _TERMINAL
 
 
+    @property
+    def is_reclaimable(self) -> bool:
+        """A terminal status can precede completion of worker cleanup."""
+        return self.is_finished and (self.task is None or self.task.done())
+
+
 class JobStore:
     """An async-safe, in-memory store of background jobs (item 9).
 
@@ -228,7 +234,7 @@ class JobStore:
         expired = [
             job_id
             for job_id, record in self._jobs.items()
-            if record.is_finished and (record.finished_at or record.created_at) < cutoff
+            if record.is_reclaimable and (record.finished_at or record.created_at) < cutoff
         ]
         for job_id in expired:
             del self._jobs[job_id]
@@ -243,7 +249,7 @@ class JobStore:
         if len(self._jobs) < self._max_jobs:
             return
         finished = sorted(
-            (record for record in self._jobs.values() if record.is_finished),
+            (record for record in self._jobs.values() if record.is_reclaimable),
             key=lambda record: record.created_at,
         )
         if not finished:

@@ -197,6 +197,12 @@ async def test_stdio_protocol_and_sanitized_error_without_provider(tmp_path):
         assert {t.name for t in (await session.list_tools()).tools} == {
             "ask",
             "delegate",
+            "delegate_async",
+            "delegate_blocking",
+            "wait_job",
+            "wait_jobs",
+            "cancel_job",
+            "job_result",
             "health_check",
             "list_agents",
             "list_models",

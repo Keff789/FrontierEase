@@ -33,6 +33,10 @@ for line in sys.stdin:
     if method == "initialize":
         result = {"protocolVersion": 1}
     elif method == "session/new":
+        if Path("require-login").exists():
+            send({"id": request["id"], "error": {"code": -32000, "message": "Authentication required",
+                 "data": "synthetic private sign-in detail"}})
+            continue
         result = {"sessionId": "fixture"}
     elif method == "session/prompt":
         prompt = request["params"]["prompt"][0]["text"]
@@ -215,3 +219,14 @@ async def test_local_acp_rejects_unenforceable_effort(acp_service: tuple[Service
     service = Service(service.config.model_copy(update={"models": {"fixture": model}}), service.telemetry)
     result = await service.execute("delegate", _args(workspace))
     assert result["error"]["code"] == "acp_effort_unsupported"
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"), reason="Linux bubblewrap required")
+async def test_acp_reports_required_official_authentication_without_agent_details(
+    acp_service: tuple[Service, Path],
+) -> None:
+    service, workspace = acp_service
+    (workspace / "require-login").touch()
+    result = await service.execute("delegate", _args(workspace))
+    assert result["error"] == {"code": "acp_auth_required"}
+    assert "synthetic private sign-in detail" not in repr(result)

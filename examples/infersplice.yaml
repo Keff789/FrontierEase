@@ -4,6 +4,11 @@ workspaces: [] # Add explicit absolute directories before delegation.
 allow_write: false
 max_parallel: 2
 timeout_seconds: 120
+# For long development jobs, select timeout_profile: development and omit
+# explicit timeout_seconds values to use the 600-second profile defaults.
+# job_wait_timeout_seconds: 600
+# job_queue_timeout_seconds: 600
+# job_cleanup_timeout_seconds: 10
 
 providers:
   local-inference:

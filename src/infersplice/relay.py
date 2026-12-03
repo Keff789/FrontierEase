@@ -38,7 +38,12 @@ def _record_timeout(phase: Literal["connect", "read", "inactivity"], seconds: fl
 
 
 @asynccontextmanager
-async def endpoint_relay(endpoint: ResolvedEndpoint, runtime: Path) -> AsyncIterator[Path]:
+async def endpoint_relay(
+    endpoint: ResolvedEndpoint,
+    runtime: Path,
+    *,
+    connection_failure: asyncio.Future[str] | None = None,
+) -> AsyncIterator[Path]:
     """Stream one framed request per connection to a fixed, scoped destination.
 
     HTTPX validates response framing and never follows redirects. Both sides
@@ -191,7 +196,14 @@ async def endpoint_relay(endpoint: ResolvedEndpoint, runtime: Path) -> AsyncIter
                             await write(writer, b"0\r\n\r\n")
                         if inference:
                             record_inference_http("completed")
-            except (httpx.ConnectTimeout, httpx.PoolTimeout):
+            except httpx.ConnectError:
+                if connection_failure is not None and not connection_failure.done():
+                    connection_failure.set_result("backend_unreachable")
+            except httpx.ConnectTimeout:
+                _record_timeout("connect", connect_limit)
+                if connection_failure is not None and not connection_failure.done():
+                    connection_failure.set_result("connect_timeout")
+            except httpx.PoolTimeout:
                 _record_timeout("connect", connect_limit)
             except httpx.ReadTimeout:
                 _record_timeout("read", read_limit)

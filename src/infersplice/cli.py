@@ -160,12 +160,8 @@ async def _run_process(
         stderr_task,
         write_task,
     ]
-    try:
-        await asyncio.wait_for(asyncio.gather(*tasks), timeout)
-        return process_task.result(), stdout_task.result(), stderr_task.result()
-    except asyncio.TimeoutError:
-        raise BackendError("timeout") from None
-    finally:
+
+    async def cleanup() -> None:
         for task in tasks:
             if not task.done():
                 task.cancel()
@@ -176,7 +172,7 @@ async def _run_process(
         try:
             if capture is not None:
                 capture.cleanup_requested = True
-            await asyncio.shield(_kill_group(process))
+            await _kill_group(process)
             await asyncio.wait_for(asyncio.gather(*drains), 1)
         except asyncio.TimeoutError:
             raise BackendError("cli_cleanup_timeout") from None
@@ -186,6 +182,23 @@ async def _run_process(
             for task in drains:
                 task.cancel()
             await asyncio.gather(*drains, return_exceptions=True)
+
+    try:
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout)
+        return process_task.result(), stdout_task.result(), stderr_task.result()
+    except asyncio.TimeoutError:
+        raise BackendError("timeout") from None
+    finally:
+        cleanup_task = asyncio.create_task(cleanup())
+        cancelled = False
+        while not cleanup_task.done():
+            try:
+                await asyncio.shield(cleanup_task)
+            except asyncio.CancelledError:
+                cancelled = True
+        cleanup_task.result()
+        if cancelled:
+            raise asyncio.CancelledError
 
 
 def _executable(agent: AgentConfig) -> str:
@@ -499,10 +512,20 @@ async def _run_agent(
         with observe_cli(agent.backend, "agent") as capture:
             if agent.backend == "opencode":
                 assert endpoint is not None  # Required and checked in the OpenCode branch above.
-                async with _endpoint_relay(endpoint, runtime):
-                    code, stdout, stderr = await _run_process(
-                        argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture
+                failure: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+                async with _endpoint_relay(endpoint, runtime, connection_failure=failure):
+                    run = asyncio.create_task(
+                        _run_process(argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture)
                     )
+                    try:
+                        await asyncio.wait((run, failure), return_when=asyncio.FIRST_COMPLETED)
+                        if failure.done():
+                            raise BackendError(failure.result())
+                        code, stdout, stderr = run.result()
+                    finally:
+                        if not run.done():
+                            run.cancel()
+                        await asyncio.gather(run, return_exceptions=True)
             else:
                 code, stdout, stderr = await _run_process(
                     argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture

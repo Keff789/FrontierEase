@@ -13,12 +13,25 @@ from mcp.types import CallToolResult, TextContent, Tool
 from .capabilities import REQUIREMENTS_SCHEMA
 from .errors import BackendError
 from .feedback import ENUM_VALUES, FEEDBACK_DIMENSIONS, ISSUE_BASES, ISSUE_CATEGORIES, ISSUE_COMPONENTS, ISSUE_STATES
+from .jobs import JobManager
 from .service import FeedbackArguments, IssueArguments, OperationArguments, Service
 
 IDENTIFIER = {"type": "string", "minLength": 1, "maxLength": 128}
 PROMPT = {"type": "string", "minLength": 1, "maxLength": 65536}
 BOOL = {"type": "boolean", "default": False}
 CAPABILITIES = {"required_capabilities": REQUIREMENTS_SCHEMA, "optional_capabilities": REQUIREMENTS_SCHEMA}
+JOB_ID = {"type": "string", "pattern": "^[0-9a-f]{12}$"}
+WAIT_TIMEOUT = {"type": "number", "minimum": 0, "maximum": 86400, "default": 600}
+DELEGATE_PROPERTIES = {
+    "agent": IDENTIFIER,
+    "model": IDENTIFIER,
+    "prompt": PROMPT,
+    "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
+    "write": BOOL,
+    "allow_external": BOOL,
+    "confidential": BOOL,
+    **CAPABILITIES,
+}
 
 
 def _tool(
@@ -50,17 +63,47 @@ TOOLS = [
     _tool(
         "delegate",
         "Run a configured coding agent in an approved workspace. Read-only unless write is explicitly enabled.",
-        {
-            "agent": IDENTIFIER,
-            "model": IDENTIFIER,
-            "prompt": PROMPT,
-            "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
-            "write": BOOL,
-            "allow_external": BOOL,
-            "confidential": BOOL,
-            **CAPABILITIES,
-        },
+        DELEGATE_PROPERTIES,
         ("agent", "workspace", "prompt"),
+    ),
+    _tool(
+        "delegate_async",
+        "Start a coding delegation and return a job ID immediately. Reuse request_id for safe retries; wait with wait_job.",
+        {**DELEGATE_PROPERTIES, "request_id": IDENTIFIER},
+        ("agent", "workspace", "prompt"),
+    ),
+    _tool(
+        "delegate_blocking",
+        "Submit and block for a compact job result. Reuse request_id after disconnect; a caller-wait timeout leaves the job running.",
+        {**DELEGATE_PROPERTIES, "request_id": IDENTIFIER, "wait_timeout_seconds": WAIT_TIMEOUT},
+        ("agent", "workspace", "prompt"),
+    ),
+    _tool(
+        "wait_job",
+        "Block until one job and its cleanup finish or the caller-wait deadline expires. A timeout never cancels the job.",
+        {"job_id": JOB_ID, "timeout_seconds": WAIT_TIMEOUT},
+        ("job_id",),
+    ),
+    _tool(
+        "wait_jobs",
+        "Block until all named jobs finish or the caller-wait deadline expires. No polling; jobs survive wait timeouts.",
+        {
+            "job_ids": {"type": "array", "items": JOB_ID, "minItems": 1, "maxItems": 100, "uniqueItems": True},
+            "timeout_seconds": WAIT_TIMEOUT,
+        },
+        ("job_ids",),
+    ),
+    _tool(
+        "cancel_job",
+        "Cancel a background delegation. Use wait_job to await process cleanup.",
+        {"job_id": JOB_ID},
+        ("job_id",),
+    ),
+    _tool(
+        "job_result",
+        "Read a compact job result. Explicit verbose=true includes the retained full response; use wait_job to await completion.",
+        {"job_id": JOB_ID, "verbose": BOOL},
+        ("job_id",),
     ),
 ]
 
@@ -93,8 +136,9 @@ TOOLS += [
 ]
 
 
-def make_server(service: Service) -> Server[dict[str, Any], Any]:
+def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[dict[str, Any], Any]:
     server: Server[dict[str, Any], Any] = Server("InferSplice", version=version("infersplice"))
+    manager = jobs if jobs is not None else JobManager.for_service(service)
     readers: dict[str, Callable[[], dict[str, Any]]] = {
         "list_models": service.list_models,
         "list_agents": service.list_agents,
@@ -117,6 +161,21 @@ def make_server(service: Service) -> Server[dict[str, Any], Any]:
                 result = service.report_feedback(cast(FeedbackArguments, arguments))
             elif name == "report_issue":
                 result = service.report_issue(cast(IssueArguments, arguments))
+            elif name in {"delegate_async", "delegate_blocking"}:
+                operation_arguments = arguments.copy()
+                request_id = operation_arguments.pop("request_id", None)
+                wait_timeout = operation_arguments.pop("wait_timeout_seconds", None)
+                result = await manager.submit(cast(OperationArguments, operation_arguments), request_id=request_id)
+                if name == "delegate_blocking":
+                    result = await manager.wait(result["job_id"], timeout_seconds=wait_timeout)
+            elif name == "wait_job":
+                result = await manager.wait(arguments["job_id"], timeout_seconds=arguments.get("timeout_seconds"))
+            elif name == "wait_jobs":
+                result = await manager.wait_many(arguments["job_ids"], timeout_seconds=arguments.get("timeout_seconds"))
+            elif name == "cancel_job":
+                result = await manager.cancel(arguments["job_id"])
+            elif name == "job_result":
+                result = await manager.result(arguments["job_id"], verbose=arguments.get("verbose", False))
             else:
                 result = await service.execute(name, cast(OperationArguments, arguments))
         except asyncio.CancelledError:
@@ -139,6 +198,19 @@ def make_server(service: Service) -> Server[dict[str, Any], Any]:
 
 
 async def serve(service: Service) -> None:
-    server = make_server(service)
-    async with stdio_server() as (reader, writer):
-        await server.run(reader, writer, server.create_initialization_options())
+    jobs = JobManager.for_service(service)
+    server = make_server(service, jobs=jobs)
+    try:
+        async with stdio_server() as (reader, writer):
+            await server.run(reader, writer, server.create_initialization_options())
+    finally:
+        cleanup = asyncio.create_task(jobs.close())
+        cancelled = False
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                cancelled = True
+        cleanup.result()
+        if cancelled:
+            raise asyncio.CancelledError

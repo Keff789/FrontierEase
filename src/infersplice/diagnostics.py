@@ -12,8 +12,8 @@ from typing import Literal
 
 from .cli_diagnostics import CLIObservation
 
-TimeoutSource = Literal["api", "opencode_relay", "task"]
-TimeoutPhase = Literal["connect", "read", "inactivity", "task"]
+TimeoutSource = Literal["api", "opencode_relay", "acp", "task"]
+TimeoutPhase = Literal["connect", "initialization", "read", "inactivity", "task"]
 
 
 @dataclass(frozen=True)
@@ -24,8 +24,9 @@ class TimeoutObservation:
     elapsed_ms: float
 
     def __post_init__(self) -> None:
-        if self.source not in ("api", "opencode_relay", "task") or self.phase not in (
+        if self.source not in ("api", "opencode_relay", "acp", "task") or self.phase not in (
             "connect",
+            "initialization",
             "read",
             "inactivity",
             "task",

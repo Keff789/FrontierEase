@@ -16,4 +16,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 - Port direct inference, Codex and OpenCode adapters, per-endpoint TLS policy, telemetry and feedback, monitoring, and independent verification fixtures into the candidate.
 - Add locked native installation, installed-wheel MCP smoke and deterministic product and Rutherford regression gates.
 
+- Add Rutherford-backed job submission, compact blocking waits, bounded queues, and explicit job cancellation.
+- Add an opt-in development timeout profile and return upstream connection failures without waiting for native CLI retries.
+- Recognize official ACP sign-in requirements and preserve agent authentication details inside the configured runtime.
+
 No release has been published.

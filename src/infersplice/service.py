@@ -312,6 +312,7 @@ class Service:
                 "connect_timeout",
                 "read_timeout",
                 "inactivity_timeout",
+                "initialization_timeout",
                 "task_timeout",
             }:
                 status = "timed_out"

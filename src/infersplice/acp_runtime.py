@@ -17,6 +17,7 @@ from rutherford.acp.session import ACPHandshakeError, ACPSession
 from rutherford.domain.enums import SafetyMode
 from rutherford.domain.error_codes import ErrorCode
 
+from .diagnostics import record_timeout
 from .errors import BackendError
 
 if TYPE_CHECKING:
@@ -87,7 +88,7 @@ async def run_local_acp(
             command=(*wrapper, executable, *agent.acp_args),
             env_passthrough=(),
             env_overrides=tuple(filtered.items()),
-            handshake_timeout_s=min(timeout, 30),
+            handshake_timeout_s=min(timeout, agent.initialize_timeout_seconds),
         )
         selected = resolve_model_name(model)
         session = ACPSession(
@@ -105,12 +106,23 @@ async def run_local_acp(
                 )
                 if code:
                     raise BackendError("sandbox_unavailable")
-                await session.open()
+                # Rutherford bounds individual handshake RPCs. Bound the complete initialization too,
+                # including session creation and model selection, within the overall task deadline.
+                initialization = asyncio.timeout(agent.initialize_timeout_seconds)
+                try:
+                    async with initialization:
+                        await session.open()
+                except TimeoutError:
+                    if initialization.expired():
+                        record_timeout("acp", "initialization", agent.initialize_timeout_seconds)
+                        raise BackendError("initialization_timeout") from None
+                    raise
                 result = await session.prompt(prompt, timeout_s=timeout)
         except TimeoutError:
             raise BackendError("timeout") from None
-        except ACPHandshakeError:
-            raise BackendError("acp_handshake_failed") from None
+        except ACPHandshakeError as exc:
+            handshake_error = "acp_auth_required" if exc.code == ErrorCode.AUTH_REQUIRED else "acp_handshake_failed"
+            raise BackendError(handshake_error) from None
         finally:
             # The runtime and service lease belong to this session until all of its teardown finishes.
             cleanup = asyncio.create_task(_close_session(session))

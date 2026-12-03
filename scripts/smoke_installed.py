@@ -49,6 +49,12 @@ async def main() -> None:
             assert tools == {
                 "ask",
                 "delegate",
+                "delegate_async",
+                "delegate_blocking",
+                "wait_job",
+                "wait_jobs",
+                "cancel_job",
+                "job_result",
                 "health_check",
                 "list_agents",
                 "list_models",

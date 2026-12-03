@@ -6,8 +6,8 @@ The workflow checks documentation and repository hygiene, then runs the product 
 uv sync --locked
 uv run --locked ruff check src/infersplice tests benchmarks scripts
 uv run --locked mypy
-uv run --locked pytest -q -m 'not integration' --cov --cov-report=term
-uv run --locked pytest -q benchmarks/tests
+uv run --locked python -m pytest -q -m 'not integration' --cov --cov-report=term
+uv run --locked python -m pytest -q benchmarks/tests
 uv run --locked python scripts/test_rutherford.py
 uv run --locked pip-audit --local
 ```

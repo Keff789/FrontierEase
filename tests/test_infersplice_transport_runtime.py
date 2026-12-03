@@ -12,11 +12,13 @@ from mcp import types
 
 from infersplice import __main__ as entrypoint
 from infersplice import cli_bridge, mcp_server
+from infersplice.config import AppConfig
 from infersplice.errors import BackendError
 
 
 def service_stub():
     return SimpleNamespace(
+        config=AppConfig(),
         list_models=Mock(return_value={"models": []}),
         list_agents=Mock(return_value={"agents": []}),
         list_providers=Mock(return_value={"providers": []}),
@@ -76,6 +78,12 @@ async def test_mcp_sdk_handler_preserves_cancellation_and_successful_reader_resu
     assert {tool.name for tool in discovery.root.tools} == {
         "ask",
         "delegate",
+        "delegate_async",
+        "delegate_blocking",
+        "wait_job",
+        "wait_jobs",
+        "cancel_job",
+        "job_result",
         "health_check",
         "list_agents",
         "list_models",
@@ -108,7 +116,7 @@ async def test_stdio_transport_context_closes_when_server_run_fails(monkeypatch)
         create_initialization_options=Mock(return_value={"synthetic": True}),
     )
     monkeypatch.setattr(mcp_server, "stdio_server", transport)
-    monkeypatch.setattr(mcp_server, "make_server", lambda service: server)
+    monkeypatch.setattr(mcp_server, "make_server", lambda service, **kwargs: server)
     with pytest.raises(RuntimeError, match="transport failure"):
         await mcp_server.serve(service_stub())
     server.run.assert_awaited_once_with(reader, writer, {"synthetic": True})

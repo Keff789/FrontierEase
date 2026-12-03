@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from infersplice.config import AppConfig, load_config, resolve_endpoint, resolve_model_name
+from infersplice.config import AgentConfig, AppConfig, load_config, resolve_endpoint, resolve_model_name
 from infersplice.errors import BackendError
 
 
@@ -217,3 +217,71 @@ def test_actual_yaml_and_oversized_config(tmp_path):
     path.write_bytes(b"#" + b"x" * 1_048_576)
     with pytest.raises(BackendError, match="invalid_config"):
         load_config(path)
+
+
+def test_timeout_profiles_preserve_legacy_defaults_and_opt_in_to_development(tmp_path):
+    data = local_config()
+    legacy = load_config(write_config(tmp_path, data))
+    assert legacy.timeout_profile == "legacy"
+    assert legacy.timeout_seconds == legacy.endpoints["loopback"].timeout_seconds == 120
+    assert legacy.agents["coder"].timeout_seconds == 120
+    assert legacy.agents["coder"].initialize_timeout_seconds == 30
+    assert resolve_endpoint(legacy, "qwen").connect_timeout_seconds == 120
+
+    data["timeout_profile"] = "development"
+    selected = load_config(write_config(tmp_path, data))
+    endpoint = resolve_endpoint(selected, "qwen")
+    assert selected.timeout_seconds == endpoint.timeout_seconds == selected.agents["coder"].timeout_seconds == 600
+    assert selected.agents["coder"].initialize_timeout_seconds == 60
+    assert (endpoint.connect_timeout_seconds, endpoint.read_timeout_seconds, endpoint.inactivity_timeout_seconds) == (
+        10,
+        240,
+        240,
+    )
+    assert selected.endpoints["loopback"].tls_mode == "verify"
+    assert selected.allow_write is False
+
+
+def test_development_profile_preserves_explicit_overrides_and_input():
+    data = local_config()
+    data.update(timeout_profile="development", timeout_seconds=1800.0)
+    data["endpoints"]["loopback"].update(timeout_seconds=1200.0, connect_timeout_seconds=3.0, read_timeout_seconds=None)
+    data["agents"]["coder"].update(timeout_seconds=900.0, initialize_timeout_seconds=80.0)
+    selected = AppConfig.model_validate(data)
+    endpoint = resolve_endpoint(selected, "qwen")
+    assert selected.timeout_seconds == 1800
+    assert selected.agents["coder"].timeout_seconds == 900
+    assert selected.agents["coder"].initialize_timeout_seconds == 80
+    assert endpoint.timeout_seconds == endpoint.read_timeout_seconds == 1200
+    assert endpoint.connect_timeout_seconds == 3
+    assert endpoint.inactivity_timeout_seconds == 240
+    assert "inactivity_timeout_seconds" not in data["endpoints"]["loopback"]
+
+
+def test_development_profile_handles_validated_records():
+    legacy = AppConfig.model_validate(local_config())
+    agent = legacy.agents["coder"].model_copy(update={"timeout_seconds": 900.0})
+    selected = AppConfig(
+        timeout_profile="development",
+        providers=legacy.providers,
+        endpoints=legacy.endpoints,
+        models=legacy.models,
+        agents={"coder": agent},
+    )
+    assert selected.endpoints["loopback"].timeout_seconds == 600
+    assert selected.agents["coder"].timeout_seconds == 900
+    assert selected.agents["coder"].initialize_timeout_seconds == 60
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "60", float("nan"), float("inf"), 3600.1])
+def test_invalid_acp_initialization_budget_is_rejected(value):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        AgentConfig(backend="codex", initialize_timeout_seconds=value)
+
+
+@pytest.mark.parametrize("mutation", [{"timeout_profile": "unknown"}, {"endpoints": []}, {"agents": []}])
+def test_invalid_development_profile_config_is_redacted(tmp_path, mutation):
+    with pytest.raises(BackendError, match="invalid_config"):
+        load_config(write_config(tmp_path, {"timeout_profile": "development", **mutation}))

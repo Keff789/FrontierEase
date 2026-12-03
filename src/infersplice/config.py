@@ -239,6 +239,7 @@ class AgentConfig(_CapableRecord):
     enabled: bool = True
     locality: Literal["local", "external"] = "external"
     timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
+    initialize_timeout_seconds: float = Field(default=30.0, gt=0, le=3600, allow_inf_nan=False)
     max_parallel: int = Field(default=1, ge=1, le=64)
     allowed_tasks: list[Literal["delegate"]] = Field(default_factory=_default_agent_tasks)
 
@@ -273,6 +274,7 @@ class AgentConfig(_CapableRecord):
 
 
 class AppConfig(_Record):
+    timeout_profile: Literal["legacy", "development"] = "legacy"
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     endpoints: dict[str, EndpointConfig] = Field(default_factory=dict)
     models: dict[str, ModelConfig] = Field(default_factory=dict)
@@ -282,6 +284,44 @@ class AppConfig(_Record):
     allow_write: bool = False
     max_parallel: int = Field(default=2, ge=1, le=64)
     timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
+    job_queue_timeout_seconds: float = Field(default=600.0, gt=0, le=3600, allow_inf_nan=False)
+    job_wait_timeout_seconds: float = Field(default=600.0, gt=0, le=86400, allow_inf_nan=False)
+    job_cleanup_timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def apply_timeout_profile(cls, value: Any) -> Any:
+        """Apply an explicit development profile without replacing operator overrides."""
+        if not isinstance(value, dict) or value.get("timeout_profile") != "development":
+            return value
+
+        def defaults(record: Any, limits: dict[str, float]) -> Any:
+            if isinstance(record, _Record):
+                record = record.model_dump(exclude_unset=True)
+            return {**limits, **record} if isinstance(record, dict) else record
+
+        result = {"timeout_seconds": 600.0, **value}
+        endpoints = result.get("endpoints")
+        if isinstance(endpoints, dict):
+            result["endpoints"] = {
+                key: defaults(
+                    endpoint,
+                    {
+                        "timeout_seconds": 600.0,
+                        "connect_timeout_seconds": 10.0,
+                        "read_timeout_seconds": 240.0,
+                        "inactivity_timeout_seconds": 240.0,
+                    },
+                )
+                for key, endpoint in endpoints.items()
+            }
+        agents = result.get("agents")
+        if isinstance(agents, dict):
+            result["agents"] = {
+                key: defaults(agent, {"timeout_seconds": 600.0, "initialize_timeout_seconds": 60.0})
+                for key, agent in agents.items()
+            }
+        return result
 
     @field_validator("workspaces", mode="before")
     @classmethod
