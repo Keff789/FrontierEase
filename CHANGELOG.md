@@ -4,6 +4,11 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-04
+
+- Adopt the FrontierEase name and `frontierease` package, CLI, and MCP identity. Keep the InferSplice CLI, Python imports, and existing configuration and state compatible.
+- License cleared FrontierEase product contributions under Apache-2.0 and preserve the vendored Rutherford MIT license.
+
 - Establish product vision, contribution standards, security policy and evaluation design.
 - Establish continuous integration requirements.
 - Extend the product design with dogfooding, provider-scoped TLS policy, structured observability, agent feedback and evaluation-driven improvement. These are design requirements, not released runtime features.
@@ -12,7 +17,7 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 - Select Rutherford as the primary upstream for the future ACP foundation; retain PAL/OpenClink as conceptual references and require a clean, license-reviewed migration. Design only.
 
-- Integrate vendored Rutherford for read-only ACP delegation and local registry discovery through the native InferSplice MCP server.
+- Integrate vendored Rutherford for read-only ACP delegation and local registry discovery through the native FrontierEase MCP server.
 - Port direct inference, Codex and OpenCode adapters, per-endpoint TLS policy, telemetry and feedback, monitoring, and independent verification fixtures into the candidate.
 - Add locked native installation, installed-wheel MCP smoke and deterministic product and Rutherford regression gates.
 
@@ -22,5 +27,3 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 - Support explicitly approved authenticated ACP profiles with dedicated cache isolation, HTTPS destination enforcement, and confirmed native session options.
 - Add scoped continuation handles for ACP sessions on synchronous and asynchronous delegation.
-
-No release has been published.

@@ -8,7 +8,8 @@ version = "0.1.0"
 description = "Local model consultation and isolated ACP coding delegation over MCP"
 readme = "README.md"
 requires-python = ">=3.11"
-license-files = ["third-party/rutherford/LICENSE"]
+license = "Apache-2.0 AND MIT"
+license-files = ["LICENSE", "NOTICE", "third-party/rutherford/LICENSE"]
 dependencies = [
   "agent-client-protocol==0.12.1",
   "mcp==1.30.0",

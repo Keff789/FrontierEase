@@ -1,0 +1,9 @@
+FrontierEase
+
+This distribution includes Rutherford MCP Server.
+Copyright (c) 2026 John Chapman
+https://github.com/chapmanjw/rutherford-mcp-server
+
+Rutherford is distributed under the MIT license. Its license and copyright
+notice are preserved in third-party/rutherford/LICENSE. FrontierEase maintains
+local changes to parts of the vendored Rutherford source.

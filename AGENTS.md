@@ -3,7 +3,7 @@
 Applies to all human and AI-assisted changes. Read [CONTRIBUTING.md](CONTRIBUTING.md), [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [observability](docs/observability.md), [evaluation](docs/evaluation.md), [CI](docs/ci.md) and [security](SECURITY.md) before implementation.
 
 - Inspect the working tree, branch and existing work first; never overwrite unrelated changes.
-- Use English throughout the public repository. Product spelling: InferSplice.
+- Use English throughout the public repository. Product spelling: FrontierEase. Use `frontierease` for package, CLI, MCP server and configuration identifiers. Preserve historical names in provenance records and upstream attribution. Do not silently migrate or delete existing private configurations, credentials or runtime state.
 - Work on focused branches and issues. Do not push directly to main, merge, publish, deploy or change repository settings without maintainer approval.
 - Keep the root clean; no chat transcripts, scratch files, duplicate plans, logs, local configuration, benchmark output or credentials. Update canonical docs rather than adding dated handovers. Use issues for task tracking.
 - Prefer small, composable modules and minimal dependencies. Preserve upstream Git ancestry, license, copyright and NOTICE; record pinned upstream commits. Do not claim compatibility or licensing without evidence.

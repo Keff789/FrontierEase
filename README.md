@@ -1,37 +1,39 @@
-# InferSplice
+# FrontierEase
 
-**Observable, measurable orchestration for heterogeneous AI models and coding agents.**
+*Formerly InferSplice.*
 
-InferSplice is an early-stage open-source project for delegating software engineering tasks across local models, hosted model APIs and existing coding agents through the Model Context Protocol (MCP).
+**Frontier intelligence. Efficient execution.**
+
+Observable, measurable orchestration for heterogeneous AI models and coding agents.
+
+FrontierEase is an early-stage open-source project for delegating software engineering tasks across local models, hosted model APIs and existing coding agents through the Model Context Protocol (MCP).
 
 > **Project status: pre-alpha / development.** This branch provides a locally installable foundation candidate. The roadmap tracks release gates and future capabilities.
 
-## Why InferSplice?
+## Why FrontierEase?
 
 **Bring your own agents, subscriptions and open-weight models.** The primary use case is to offload suitable work from a premium coding agent to other authorized subscription-backed clients and self-hosted models, while preserving independent verification and measuring the complete workflow. Existing client logins should be reused through official supported interfaces; users should not need duplicate API keys for subscription-backed delegation.
 
-Different models and agent runtimes excel at different tasks. InferSplice aims to make them interchangeable without requiring the calling agent to understand every provider, authentication method or execution environment.
+Different models and agent runtimes excel at different tasks. FrontierEase aims to make them interchangeable without requiring the calling agent to understand every provider, authentication method or execution environment.
 
 - **Provider independence:** connect hosted and self-hosted inference through configurable adapters.
 - **Two execution modes:** consult a model directly or delegate a complete task to an existing agent, preferably through the Agent Client Protocol (ACP), with headless CLI/SDK adapters where needed.
 - **Low-friction setup:** discover installed clients and available capabilities, reuse official client-managed authentication, and offer guided configuration for custom inference endpoints.
 - **Local-first control:** explicit workspace permissions, execution limits and data-routing policies.
 - **Observable collaboration:** trace delegated tasks, surface recovered failures and capture independently verified outcomes alongside agent feedback.
-- **Continuous improvement:** use InferSplice in its own development to identify integration friction and improve reliability through regression tests.
+- **Continuous improvement:** use FrontierEase in its own development to identify integration friction and improve reliability through regression tests.
 - **Measurable outcomes:** evaluate task success, resource consumption and orchestration overhead against reproducible baselines.
 
 ## Intended architecture
 
-![InferSplice architecture: MCP clients, orchestration, agent and model adapters, local and hosted inference, and the feedback loop](docs/assets/infersplice-architecture.png)
-
-*Conceptual overview of the intended architecture, including planned capabilities.*
+[Original conceptual architecture illustration (legacy InferSplice branding)](docs/assets/infersplice-architecture.png). The current conceptual diagram is below.
 
 <details>
 <summary>Technical architecture diagram</summary>
 
 ```mermaid
 flowchart TD
-    C["MCP clients: Claude Code, Codex, Grok Build, others"] --> M["InferSplice MCP interface"]
+    C["MCP clients: Claude Code, Codex, Grok Build, others"] --> M["FrontierEase MCP interface"]
     M --> O["Orchestration and policy"]
     W["Management UI (planned)"] -.-> O
     O --> A["Agent adapters"]
@@ -56,10 +58,10 @@ The local candidate has been verified on Linux with Python 3.11 and 3.12. Follow
 
 ```sh
 uv sync --locked --no-dev
-.venv/bin/infersplice --help
+.venv/bin/frontierease --help
 ```
 
-Configure one MCP stdio server with the executable `.venv/bin/infersplice` from this checkout. Pass `--config` with the absolute path of a local copy of the [sample configuration](examples/infersplice.yaml). The server starts with zero configured routes when no configuration is supplied. Run it as an unprivileged user. The [Rutherford integration decision](docs/rutherford.md) describes the active compatibility paths and release gates.
+Configure one MCP stdio server with the executable `.venv/bin/frontierease` from this checkout. Pass `--config` with the absolute path of a local copy of the [sample configuration](examples/frontierease.yaml). The server starts with zero configured routes when no configuration is supplied. Run it as an unprivileged user. The [Rutherford integration decision](docs/rutherford.md) describes the active compatibility paths and release gates.
 
 ## Project documentation
 
@@ -73,4 +75,4 @@ Configure one MCP stdio server with the executable `.venv/bin/infersplice` from 
 
 ## License and upstream
 
-InferSplice integrates the MIT-licensed [Rutherford](https://github.com/chapmanjw/rutherford-mcp-server) source for ACP. The pinned revision, file provenance and integration changes are documented in the [Rutherford integration decision](docs/rutherford.md). The [upstream MIT notice](third-party/rutherford/LICENSE) applies to Rutherford files. Product-level publication remains subject to provenance and dependency review.
+FrontierEase product contributions are distributed under [Apache-2.0](LICENSE). The vendored Rutherford source retains its [MIT license](third-party/rutherford/LICENSE) and upstream attribution. See [NOTICE](NOTICE) and the [source provenance and licensing record](docs/source-provenance.md).

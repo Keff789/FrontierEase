@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 John Chapman
+# FrontierEase modifications: retain active jobs through cleanup and support bounded blocking waits.
 """The in-memory background-job store: run long ACP work off the request path (item 9).
 
 A sync tool awaits its service and returns the envelope; an async tool hands the same coroutine to this

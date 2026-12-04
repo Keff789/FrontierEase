@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 John Chapman
+# FrontierEase modifications: apply and confirm configured session options and preserve stop reasons.
 """The ACP session: a live connection to one agent, driven across one or many prompt turns.
 
 :class:`ACPSession` is the reusable primitive. It spawns the agent as an ACP server, performs the

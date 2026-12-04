@@ -6,7 +6,7 @@ Proposed protocol; no comparative performance claims are established. Report loc
 
 Measure independently: (1) verified coding quality, (2) efficiency of heterogeneous delegation, (3) reliability and overhead of the orchestration layer.
 
-Compare standalone Claude Code and Codex, native subagents where supported, original PAL/OpenClink, InferSplice with identical backends and settings, hybrid local Qwen/DeepSeek plus frontier agents, and local-only execution. Include direct backend execution for infrastructure overhead. Keep task revisions, models, reasoning settings and budgets fixed. Separate equal-budget comparisons from maximum-quality comparisons.
+Compare standalone Claude Code and Codex, native subagents where supported, original PAL/OpenClink, FrontierEase with identical backends and settings, hybrid local Qwen/DeepSeek plus frontier agents, and local-only execution. Include direct backend execution for infrastructure overhead. Keep task revisions, models, reasoning settings and budgets fixed. Separate equal-budget comparisons from maximum-quality comparisons.
 
 Investigate Harbor, Terminal-Bench, SWE-bench and SWE-Team-Bench; verify current versions, task validity and licenses before adoption. Start with a small deterministic in-repo suite and independent verifiers. Hidden tests must not be modifiable by agents. Repeat runs from clean states; report paired differences and uncertainty, not only means. Distinguish model, orchestration, infrastructure and benchmark failures.
 

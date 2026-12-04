@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 John Chapman
+# FrontierEase modifications: bound the ACP event journal and retain stop reasons.
 """The event journal: the canonical, event-sourced record of one ACP prompt turn.
 
 Under ACP a turn's answer, cost, tool activity, and re-execution safety are all derived from the ordered

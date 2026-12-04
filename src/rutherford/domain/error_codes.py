@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 John Chapman
+# FrontierEase modifications: report local ACP configuration and lifecycle failures.
 """Stable, machine-readable error codes.
 
 These codes are part of Rutherford's public contract: a code is never renamed or repurposed,
