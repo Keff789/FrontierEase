@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -101,3 +102,55 @@ def test_invalid_registration_name_is_rejected_without_writes(profile, name):
     _, _, calls = profile
     assert invoke("--name", name) == 1
     assert not calls
+
+
+def test_old_block_replaced_in_place(profile):
+    directory, _, _ = profile
+    path = directory / "CLAUDE.md"
+    path.write_text(
+        "Before.\n\n"
+        "<!-- frontierease-delegation-start -->\n"
+        "## FrontierEase delegation\n\n"
+        "In FrontierEase projects, old v0.2 text.\n"
+        "<!-- frontierease-delegation-end -->\n"
+        "After.\n"
+    )
+    assert invoke("--instructions") == 0
+    updated = path.read_text()
+    assert updated.startswith("Before.\n")
+    assert updated.endswith("After.\n")
+    assert "old v0.2 text" not in updated
+    assert "In FrontierEase projects" not in updated
+    assert updated.count(setup.START) == 1
+    assert updated.count(setup.END) == 1
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "<!-- frontierease-delegation-start -->\nunterminated\n",
+        (
+            "<!-- frontierease-delegation-start -->\na\n"
+            "<!-- frontierease-delegation-start -->\n<!-- frontierease-delegation-end -->\n"
+        ),
+        "<!-- frontierease-delegation-end -->\n<!-- frontierease-delegation-start -->\n",
+    ],
+)
+def test_malformed_or_duplicate_markers_rejected(profile, broken):
+    directory, _, calls = profile
+    path = directory / "CLAUDE.md"
+    path.write_text(broken)
+    before = path.read_bytes()
+    assert invoke("--instructions") == 1
+    assert calls == []
+    assert path.read_bytes() == before
+
+
+def test_shared_block_length_and_sanitization():
+    block = setup.instruction_text("", "frontierease", False)
+    assert len(block) < 1600
+    assert "## FrontierEase delegation" in block
+    assert "/home/" not in block
+    assert "infersplice" not in block.lower()
+    assert "http" not in block.lower()
+    assert re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", block) is None

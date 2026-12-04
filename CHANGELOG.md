@@ -4,6 +4,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Replace the narrow user-instruction block with a shared, provider-independent delegation-first block in `scripts/instructions_block.py`, add `scripts/setup_codex.py` for `$CODEX_HOME/AGENTS.md`, and update `scripts/setup_claude.py` and setup documentation for idempotent updates and byte-exact removal.
+
 ## [0.2.0] - 2026-12-04
 
 - Add opt-in native OpenCode continuation using scoped single-use handles and private per-session data. Preserve cancellation during native execution and direct model requests.

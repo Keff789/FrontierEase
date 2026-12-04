@@ -7,7 +7,7 @@ python3 scripts/setup_claude.py --command /absolute/path/to/frontierease \
   --arg=--config --arg /absolute/path/to/private/config.yaml --instructions
 ~~~
 
-For a private launcher that already selects its configuration, omit both arguments. Use --claude to select an absolute official client executable, or --name to choose another server name. The script calls the official claude mcp add-json --scope user interface, reuses an identical registration and rejects a conflicting entry. The optional instructions flag maintains a marked section in user CLAUDE.md. Existing neighboring registrations and instruction text are preserved. CLAUDE_CONFIG_DIR, when set, selects the client profile for this operation. No model request or login occurs during setup.
+For a private launcher that already selects its configuration, omit both arguments. Use --claude to select an absolute official client executable, or --name to choose another server name. The script calls the official claude mcp add-json --scope user interface, reuses an identical registration and rejects a conflicting entry. The optional --instructions flag maintains a shared, provider-independent FrontierEase delegation block in user CLAUDE.md (delimited by `<!-- frontierease-delegation-start -->` and `<!-- frontierease-delegation-end -->`), replacing any prior marked block in place while preserving unrelated text byte-for-byte. CLAUDE_CONFIG_DIR, when set, selects the client profile for this operation. For Codex user instructions (`$CODEX_HOME/AGENTS.md` or `~/.codex/AGENTS.md`), use `scripts/setup_codex.py --instructions` (without MCP registration). Prompt instructions guide model behavior toward delegation-first coordination but do not deterministically enforce delegation; normal editing tools remain available. No model request or login occurs during setup.
 
 Verify the registered executable with claude mcp get frontierease, then start Claude and ask it to call frontierease.health_check once. The health check uses local server configuration. Requests to Claude use its selected model and official authentication. User-scoped MCP registration is documented in the [Claude Code MCP guide](https://code.claude.com/docs/en/mcp).
 
@@ -23,7 +23,7 @@ With automatic backgrounding disabled, a foreground MCP call waits until complet
 
 Use delegate_blocking for one coherent package. Submit non-overlapping scopes independently with delegate_async, then use one blocking wait_jobs call. Return compact results, keep larger artifacts in the approved workspace and run independent verification. Configure model reasoning in the server profile. Restrict any unencrypted inference route to synthetic or explicitly non-sensitive inputs. Caller and worker usage may have different measurement scopes, and unknown subscription consumption stays unknown.
 
-To remove the registration and its marked instructions, run the same setup script against the selected client profile.
+To remove the registration and its marked instructions, run the same setup script against the selected client profile (or `python3 scripts/setup_codex.py --remove` for Codex user instructions). Removal deletes only the marked block and restores surrounding text byte-for-byte.
 
 ~~~sh
 python3 scripts/setup_claude.py --remove

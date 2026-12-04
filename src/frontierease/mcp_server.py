@@ -150,8 +150,22 @@ TOOLS += [
 ]
 
 
+INSTRUCTIONS = (
+    "Delegation-first: before substantial implementation consider delegating coherent implementation, "
+    "debugging, analysis, test and documentation packages with explicit scope and acceptance criteria to "
+    "approved workers via these tools. Use list_agents for configured workers and honor data-routing policy "
+    "(unencrypted or non-confidential-only routes: synthetic or explicitly non-sensitive data only). Use "
+    "delegate_blocking for one package or delegate_async followed by one wait_jobs call; never poll. Request "
+    "compact results and file artifacts in the approved workspace, verify results independently, work directly "
+    "when delegation is unsuitable or inefficient, avoid recursive delegation and uncontrolled retries. "
+    "Unknown usage stays unknown."
+)
+
+
 def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[dict[str, Any], Any]:
-    server: Server[dict[str, Any], Any] = Server("FrontierEase", version=version("frontierease"))
+    server: Server[dict[str, Any], Any] = Server(
+        "FrontierEase", version=version("frontierease"), instructions=INSTRUCTIONS
+    )
     manager = jobs if jobs is not None else JobManager.for_service(service)
     readers: dict[str, Callable[[], dict[str, Any]]] = {
         "list_models": service.list_models,
