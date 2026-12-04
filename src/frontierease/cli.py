@@ -343,11 +343,16 @@ def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: 
     if model.context_window is not None or "max_output_tokens" in model.model_fields_set:
         # OpenCode requires both fields and uses zero for an unknown context size.
         definition["limit"] = {"context": model.context_window or 0, "output": model.max_output_tokens}
+    model_options: dict[str, Any] = {}
     if model.thinking is not None:
-        definition["options"] = {"thinking": {"type": model.thinking}}
+        model_options["thinking"] = {"type": model.thinking}
         if model.thinking == "enabled":
             definition["reasoning"] = True
             definition["interleaved"] = {"field": "reasoning_content"}
+    if model.reasoning_effort is not None:
+        model_options["reasoningEffort"] = model.reasoning_effort
+    if model_options:
+        definition["options"] = model_options
     return {
         "$schema": "https://opencode.ai/config.json",
         "enabled_providers": ["infersplice"],
@@ -732,7 +737,10 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
     """Classify native failures while retaining safe observed usage, never text."""
     events: list[dict[str, Any]] = []
     malformed = False
-    source: CLIFailureSource | None = None
+    tool_error = False
+    hard_tool_error = False
+    error_event = False
+    length_seen = False
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
@@ -743,13 +751,24 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             malformed = True
             continue
         events.append(event)
-        if event.get("type") in ("error", "turn.failed") and source != "tool_event":
-            source = "error_event"
-        if event.get("type") == "tool_use":
+        kind = event.get("type")
+        if kind in ("error", "turn.failed"):
+            error_event = True
+        if kind == "tool_use":
             part = event.get("part")
             state = part.get("state") if isinstance(part, dict) else None
             if isinstance(state, dict) and state.get("status") == "error":
-                source = "tool_event"
+                tool_error = True
+                # A model asking for a tool the sandbox does not expose is a rejected attempt, not a tool
+                # execution failure; the run may recover. Every other tool error stays a technical failure.
+                message = state.get("error")
+                if not (isinstance(message, str) and message.startswith("Model tried to call unavailable tool")):
+                    hard_tool_error = True
+        if kind == "step_finish":
+            part = event.get("part")
+            if isinstance(part, dict) and part.get("reason") == "length":
+                length_seen = True
+    source: CLIFailureSource | None = "tool_event" if tool_error else "error_event" if error_event else None
     metrics = _observed_cli_metrics(events, backend, malformed)
     version = SUPPORTED_CODEX_VERSION if backend == "codex" else SUPPORTED_OPENCODE_VERSION
 
@@ -758,26 +777,26 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             error_code, metrics=TaskMetrics(**metrics), failure_source=classification, agent_version=version
         )
 
-    if source is not None or code:
-        raise failure("cli_failed", source or "exit_status")
     try:
         answer = final_text(events, backend)
     except ValueError:
-        raise failure("cli_protocol_error", "protocol") from None
+        answer = ""
+    finished = [event for event in events if event.get("type") == "step_finish"]
+    final_part = finished[-1].get("part") if finished else None
+    final_reason = final_part.get("reason") if isinstance(final_part, dict) else None
+    clean_final = code == 0 and bool(answer) and final_reason == "stop"
     session_id = None
     if capture_session:
-        completed = [event for event in events if event.get("type") == "step_finish"]
-        final = completed[-1] if completed else {}
-        part = final.get("part")
+        final = finished[-1] if finished else {}
         session_id = final.get("sessionID")
         if (
             malformed
             or not isinstance(session_id, str)
             or not OPENCODE_SESSION_ID.fullmatch(session_id)
-            or not isinstance(part, dict)
-            or part.get("type") != "step-finish"
-            or part.get("reason") != "stop"
-            or part.get("sessionID") != session_id
+            or not isinstance(final_part, dict)
+            or final_part.get("type") != "step-finish"
+            or final_part.get("reason") != "stop"
+            or final_part.get("sessionID") != session_id
             or any(
                 event.get("sessionID", session_id) != session_id
                 or (isinstance(event.get("part"), dict) and event["part"].get("sessionID", session_id) != session_id)
@@ -785,6 +804,12 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             )
         ):
             raise failure("opencode_invalid_session", "protocol")
+    if length_seen and not clean_final:
+        raise failure("output_limit", "protocol")
+    if error_event or (hard_tool_error or (tool_error and not clean_final)) or code:
+        raise failure("cli_failed", source or "exit_status")
+    if not answer:
+        raise failure("cli_protocol_error", "protocol")
     return AgentResult(answer, version, metrics, session_id=session_id)
 
 
