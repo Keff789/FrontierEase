@@ -111,3 +111,33 @@ def test_real_tool_error_stays_fatal_even_with_a_normal_final_answer():
     with pytest.raises(BackendError) as raised:
         cli._parse_cli_output(stdout, "opencode", 0)
     assert raised.value.code == "cli_failed" and raised.value.failure_source == "tool_event"
+
+
+def _write_guard_events(*, recover: bool):
+    err = "Error: You must read file /w/a.py before overwriting it."
+    events = [
+        {"type": "tool_use", "part": {"tool": "write", "state": {"status": "error", "error": err}}},
+        {"type": "step_finish", "part": {"reason": "tool-calls", "tokens": {"input": 1, "output": 1, "total": 2}}},
+    ]
+    if recover:
+        events += [
+            {"type": "tool_use", "part": {"tool": "read", "state": {"status": "completed"}}},
+            {"type": "tool_use", "part": {"tool": "write", "state": {"status": "completed"}}},
+            {"type": "step_finish", "part": {"reason": "tool-calls", "tokens": {"input": 1, "output": 1, "total": 2}}},
+        ]
+    events += [
+        {"type": "text", "part": {"text": "done"}},
+        {"type": "step_finish", "part": {"reason": "stop", "tokens": {"input": 2, "output": 3, "total": 5}}},
+    ]
+    return _jsonl(*events)
+
+
+def test_recovered_read_before_write_guard_is_not_fatal():
+    result = cli._parse_cli_output(_write_guard_events(recover=True), "opencode", 0)
+    assert result.text == "done"
+
+
+def test_unrecovered_read_before_write_guard_stays_fatal():
+    with pytest.raises(BackendError) as raised:
+        cli._parse_cli_output(_write_guard_events(recover=False), "opencode", 0)
+    assert raised.value.code == "cli_failed"

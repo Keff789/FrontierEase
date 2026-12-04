@@ -740,6 +740,8 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
     tool_error = False
     error_event = False
     length_seen = False
+    guard_errors: set[str] = set()  # tools whose only error was OpenCode's read-before-write guard
+    hard_tool_error = False
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
@@ -756,8 +758,15 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
         if kind == "tool_use":
             part = event.get("part")
             state = part.get("state") if isinstance(part, dict) else None
+            tool = part.get("tool") if isinstance(part, dict) else None
             if isinstance(state, dict) and state.get("status") == "error":
                 tool_error = True
+                if "must read file" in str(state.get("error", "")) and isinstance(tool, str):
+                    guard_errors.add(tool)
+                else:
+                    hard_tool_error = True
+            elif isinstance(state, dict) and state.get("status") == "completed" and isinstance(tool, str):
+                guard_errors.discard(tool)  # the model recovered: read first, then wrote
         if kind == "step_finish":
             part = event.get("part")
             if isinstance(part, dict) and part.get("reason") == "length":
@@ -800,6 +809,8 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             raise failure("opencode_invalid_session", "protocol")
     if length_seen and not clean_final:
         raise failure("output_limit", "protocol")
+    if tool_error and not hard_tool_error and not guard_errors and clean_final and not error_event:
+        tool_error = False  # recovered read-before-write guard, run ended cleanly
     if error_event or tool_error or code:
         raise failure("cli_failed", source or "exit_status")
     if not answer:
