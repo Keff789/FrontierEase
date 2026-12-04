@@ -129,6 +129,7 @@ class EndpointConfig(_CapableRecord):
     connect_timeout_seconds: float | None = Field(default=None, gt=0, le=3600, allow_inf_nan=False)
     read_timeout_seconds: float | None = Field(default=None, gt=0, le=3600, allow_inf_nan=False)
     inactivity_timeout_seconds: float | None = Field(default=None, gt=0, le=3600, allow_inf_nan=False)
+    first_token_timeout_seconds: float | None = Field(default=None, gt=0, le=3600, allow_inf_nan=False)
     max_parallel: int = Field(default=2, ge=1, le=64)
 
     @model_validator(mode="before")
@@ -176,6 +177,15 @@ class EndpointConfig(_CapableRecord):
                 raise ValueError("Insecure development TLS cannot use custom trust")
         elif self.insecure_tls_consent_env:
             raise ValueError("Insecure TLS consent requires insecure development mode")
+        return self
+
+    @model_validator(mode="after")
+    def valid_timeouts(self) -> EndpointConfig:
+        if self.first_token_timeout_seconds is not None:
+            if self.first_token_timeout_seconds > self.timeout_seconds:
+                raise ValueError("first_token_timeout_seconds cannot exceed timeout_seconds")
+            if self.read_timeout_seconds is not None and self.read_timeout_seconds < self.first_token_timeout_seconds:
+                raise ValueError("read_timeout_seconds must be at least first_token_timeout_seconds")
         return self
 
 
@@ -559,6 +569,7 @@ class ResolvedEndpoint:
     connect_timeout_seconds: float | None = None
     read_timeout_seconds: float | None = None
     inactivity_timeout_seconds: float | None = None
+    first_token_timeout_seconds: float | None = None
 
 
 def resolve_endpoint(config: AppConfig, model_id: str, *, allow_external: bool = False) -> ResolvedEndpoint:
@@ -642,4 +653,5 @@ def resolve_endpoint_id(config: AppConfig, endpoint_id: str, *, allow_external: 
         endpoint.connect_timeout_seconds or endpoint.timeout_seconds,
         endpoint.read_timeout_seconds or endpoint.timeout_seconds,
         endpoint.inactivity_timeout_seconds or endpoint.timeout_seconds,
+        endpoint.first_token_timeout_seconds,
     )

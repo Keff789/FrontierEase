@@ -44,7 +44,7 @@ FIXTURES: dict[str, tuple[str, frozenset[str]]] = {
         frozenset({"private-home-path"}),
     ),
     "tests/test_infersplice_config.py": (
-        "c5d71f7dee8e385de64c7d5398f9383a023d9efc7d120e0952cb680825d7dcd1",
+        "efca71ab2b1fd07b4303e002edd0de55809a9aad8d567bfcfcbd2d90b1333a54",
         frozenset(
             {
                 "private-address",

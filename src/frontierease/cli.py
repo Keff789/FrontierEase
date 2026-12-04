@@ -334,6 +334,7 @@ def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: 
     options: dict[str, Any] = {
         "baseURL": f"http://127.0.0.1:{RELAY_PORT}" + endpoint_url.path,
         "headers": {"Host": endpoint_url.netloc},
+        "timeout": max(1, round(endpoint.timeout_seconds * 1000)),
     }
     if endpoint.api_key:
         # A reference to a single selected credential, never an inline secret.

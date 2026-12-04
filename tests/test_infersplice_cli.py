@@ -441,3 +441,12 @@ async def test_opencode_connection_refusal_stops_waiting_for_cli_retry(tmp_path,
                     await cli.run_agent(agent, "synthetic", tmp_path, False, model, 600, endpoint)
         assert stopped.is_set()
         assert (trace.http_attempts, trace.http_headers) == (1, 0)
+
+
+def test_opencode_config_sets_provider_timeout_in_milliseconds(tmp_path):
+    model = ModelConfig(name="synthetic", provider="local")
+    endpoint = ResolvedEndpoint("local", "http://127.0.0.1:19000/v1", None, "local", 600)
+    config = cli._opencode_config(model, endpoint, tmp_path, False)
+    timeout_ms = config["provider"]["infersplice"]["options"]["timeout"]
+    assert type(timeout_ms) is int
+    assert timeout_ms == 600_000

@@ -63,3 +63,8 @@ def test_bounded_timeout_capture_and_validation(tmp_path):
         store.timeout_report(task_id="private identifier")
     with pytest.raises(KeyError):
         store.timeout_report(task_id="f" * 32)
+
+
+def test_first_token_phase_is_accepted_in_timeout_observation():
+    observation = TimeoutObservation("opencode_relay", "first_token", 600, 12.5)
+    assert observation.phase == "first_token"

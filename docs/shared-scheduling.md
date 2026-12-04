@@ -21,6 +21,39 @@ Admission checks all needed resource and workspace leases in one transaction. Co
 
 Shared scheduling uses the development timeout profile by default. `job_queue_timeout_seconds` applies while waiting for admission, and the 600-second task budget starts on grant. Both are configurable. Choose a caller wait that accommodates the queue and execution together, or submit with `delegate_async` and collect using a blocking `wait_jobs`. A caller wait timeout leaves the job running. `cancel_job` cancels the submitted job and its worker cleanup retains any active lease until completion.
 
+## Timeout profile for slow self-hosted endpoints
+
+For a slow or multi-user self-hosted endpoint (for example, when KV-cache restoration or prompt processing causes a long pause after the initial SSE role event before the first token arrives), configure `first_token_timeout_seconds` on the endpoint so the relay waits for the first non-empty delta (`content`, `reasoning_content`, `reasoning`, or `tool_calls`) or `finish_reason` before switching to `inactivity_timeout_seconds`. `connect_timeout_seconds` remains independent so unreachable endpoints still fail fast.
+
+The effective execution deadline is the minimum across global `timeout_seconds`, agent `timeout_seconds`, and endpoint `timeout_seconds`, so all three must be raised together. `read_timeout_seconds` (when set) and `timeout_seconds` on the endpoint must be at least `first_token_timeout_seconds`. `job_queue_timeout_seconds` (queue admission wait) and `job_wait_timeout_seconds` (caller blocking wait) are separate from the execution budget.
+
+The configuration below shows **example values** for a slow multi-user self-hosted endpoint; these are **not** defaults:
+
+```yaml
+timeout_profile: development
+timeout_seconds: 1800
+job_queue_timeout_seconds: 600
+job_wait_timeout_seconds: 2400
+
+endpoints:
+  self-hosted:
+    provider: local
+    base_url: http://127.0.0.1:8000/v1
+    timeout_seconds: 1800
+    connect_timeout_seconds: 10
+    first_token_timeout_seconds: 600
+    read_timeout_seconds: 600
+    inactivity_timeout_seconds: 600
+
+agents:
+  coder:
+    backend: opencode
+    locality: local
+    models: [local-model]
+    timeout_seconds: 1800
+    initialize_timeout_seconds: 60
+```
+
 ## Connection ownership and recovery
 
 Each stdio server owns one caller connection and keeps its Rutherford jobs, request deduplication, results and continuation handles in memory. Closing the connection requests cancellation and teardown. A reconnect starts a new owner and cannot resume old job IDs or continuation handles. Native authentication can be shared through a reviewed profile without sharing conversation handles. The local operator can still inspect historical task records. Shared journal feedback and issue writes require the originating service instance for updated MCP writers.

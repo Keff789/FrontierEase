@@ -285,3 +285,42 @@ def test_invalid_acp_initialization_budget_is_rejected(value):
 def test_invalid_development_profile_config_is_redacted(tmp_path, mutation):
     with pytest.raises(BackendError, match="invalid_config"):
         load_config(write_config(tmp_path, {"timeout_profile": "development", **mutation}))
+
+
+def test_first_token_timeout_validation_and_resolution(tmp_path):
+    from pydantic import ValidationError
+
+    from infersplice.config import EndpointConfig
+
+    data = local_config()
+    data["endpoints"]["loopback"].update(
+        timeout_seconds=10.0, read_timeout_seconds=8.0, first_token_timeout_seconds=5.0
+    )
+    resolved = resolve_endpoint(load_config(write_config(tmp_path, data)), "qwen")
+    assert resolved.first_token_timeout_seconds == 5.0
+
+    with pytest.raises(ValidationError, match="first_token_timeout_seconds cannot exceed timeout_seconds"):
+        EndpointConfig(
+            provider="local",
+            base_url="http://127.0.0.1:8000/v1",
+            timeout_seconds=10,
+            first_token_timeout_seconds=11,
+        )
+
+    with pytest.raises(ValidationError, match="read_timeout_seconds must be at least first_token_timeout_seconds"):
+        EndpointConfig(
+            provider="local",
+            base_url="http://127.0.0.1:8000/v1",
+            timeout_seconds=10,
+            read_timeout_seconds=4,
+            first_token_timeout_seconds=5,
+        )
+
+    for bad_value in (0, -1, True, float("nan"), 3600.1):
+        with pytest.raises(ValidationError):
+            EndpointConfig(
+                provider="local",
+                base_url="http://127.0.0.1:8000/v1",
+                timeout_seconds=3600,
+                first_token_timeout_seconds=bad_value,
+            )

@@ -98,8 +98,9 @@ async def test_external_requires_per_call_permission(monkeypatch):
     requests = []
     install_transport(
         monkeypatch,
-        lambda request: requests.append(request)
-        or httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}),
+        lambda request: (
+            requests.append(request) or httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+        ),
     )
     with pytest.raises(BackendError, match="external_permission_required"):
         await ask(config(external=True), "test-model", "synthetic")
@@ -123,9 +124,11 @@ async def test_http_errors_redacted_and_no_retry_or_fallback(monkeypatch, status
     requests = []
     install_transport(
         monkeypatch,
-        lambda request: requests.append(request)
-        or httpx.Response(
-            status, headers={"Location": "https://forbidden.test/secret"}, text="sensitive server response"
+        lambda request: (
+            requests.append(request)
+            or httpx.Response(
+                status, headers={"Location": "https://forbidden.test/secret"}, text="sensitive server response"
+            )
         ),
     )
     with pytest.raises(BackendError) as raised:

@@ -273,3 +273,222 @@ async def test_shutdown_disconnects_an_open_stream_without_waiting_for_backend_t
         finally:
             if downstream is not None:
                 downstream.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first_token_frame",
+    [
+        b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+        b'data: {"choices":[{"delta":{"reasoning_content":"think"}}]}\n\n',
+        b'data: {"choices":[{"delta":{"reasoning":"think"}}]}\n\n',
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1"}]}}]}\n\n',
+        b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+    ],
+)
+async def test_first_token_timeout_allows_slow_first_delta_after_role_event(tmp_path, first_token_frame):
+    role_frame = b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n'
+    done_frame = b"data: [DONE]\n\n"
+
+    async def endpoint(reader, writer):
+        await request_body(reader)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+        writer.write(role_frame)
+        await writer.drain()
+        # Pause longer than inactivity_timeout_seconds but shorter than first_token_timeout_seconds.
+        await asyncio.sleep(0.08)
+        writer.write(first_token_frame)
+        writer.write(done_frame)
+        await writer.drain()
+
+    async with endpoint_server(endpoint) as port:
+        selected = ResolvedEndpoint(
+            "local",
+            f"http://127.0.0.1:{port}/v1",
+            None,
+            "local",
+            1,
+            connect_timeout_seconds=0.3,
+            read_timeout_seconds=0.3,
+            inactivity_timeout_seconds=0.04,
+            first_token_timeout_seconds=0.25,
+        )
+        with capture_timeouts() as observed:
+            async with cli._endpoint_relay(selected, tmp_path) as path:
+                transport = httpx.AsyncHTTPTransport(uds=str(path))
+                async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
+                    received = []
+                    async with client.stream("POST", "http://relay/v1/chat/completions", content=b"{}") as response:
+                        async for block in response.aiter_raw():
+                            received.append(block)
+                    assert response.status_code == 200
+                    assert b"".join(received) == role_frame + first_token_frame + done_frame
+            assert observed.events == []
+            assert (observed.http_attempts, observed.http_headers, observed.http_completed) == (1, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_first_token_timeout_fires_when_first_delta_exceeds_budget(tmp_path):
+    async def endpoint(reader, writer):
+        await request_body(reader)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+        writer.write(b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n')
+        await writer.drain()
+        await asyncio.sleep(0.5)
+
+    async with endpoint_server(endpoint) as port:
+        selected = ResolvedEndpoint(
+            "local",
+            f"http://127.0.0.1:{port}/v1",
+            None,
+            "local",
+            1,
+            connect_timeout_seconds=0.3,
+            read_timeout_seconds=0.3,
+            inactivity_timeout_seconds=0.3,
+            first_token_timeout_seconds=0.04,
+        )
+        with capture_timeouts() as observed:
+            async with cli._endpoint_relay(selected, tmp_path) as path:
+                reader, writer = await asyncio.open_unix_connection(str(path))
+                writer.write(REQUEST)
+                await writer.drain()
+                await asyncio.wait_for(reader.read(), 1)
+                writer.close()
+                await writer.wait_closed()
+            assert [(event.source, event.phase, event.limit_seconds) for event in observed.events] == [
+                ("opencode_relay", "first_token", 0.04)
+            ]
+
+
+@pytest.mark.asyncio
+async def test_inactivity_timeout_applies_after_first_token(tmp_path):
+    async def endpoint(reader, writer):
+        await request_body(reader)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+        writer.write(b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n')
+        writer.write(b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n')
+        await writer.drain()
+        await asyncio.sleep(0.5)
+
+    async with endpoint_server(endpoint) as port:
+        selected = ResolvedEndpoint(
+            "local",
+            f"http://127.0.0.1:{port}/v1",
+            None,
+            "local",
+            1,
+            connect_timeout_seconds=0.3,
+            read_timeout_seconds=0.3,
+            inactivity_timeout_seconds=0.04,
+            first_token_timeout_seconds=0.3,
+        )
+        with capture_timeouts() as observed:
+            async with cli._endpoint_relay(selected, tmp_path) as path:
+                reader, writer = await asyncio.open_unix_connection(str(path))
+                writer.write(REQUEST)
+                await writer.drain()
+                await asyncio.wait_for(reader.read(), 1)
+                writer.close()
+                await writer.wait_closed()
+            assert [(event.source, event.phase, event.limit_seconds) for event in observed.events] == [
+                ("opencode_relay", "inactivity", 0.04)
+            ]
+
+
+@pytest.mark.asyncio
+async def test_connect_to_closed_port_with_large_first_token_fails_fast(tmp_path):
+    import socket
+
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+
+    selected = ResolvedEndpoint(
+        "local",
+        f"http://127.0.0.1:{port}/v1",
+        None,
+        "local",
+        60,
+        connect_timeout_seconds=0.03,
+        read_timeout_seconds=60,
+        inactivity_timeout_seconds=60,
+        first_token_timeout_seconds=60,
+    )
+    failure = asyncio.get_running_loop().create_future()
+    async with asyncio.timeout(0.5), cli._endpoint_relay(selected, tmp_path, connection_failure=failure) as path:
+        reader, writer = await asyncio.open_unix_connection(str(path))
+        writer.write(REQUEST)
+        await writer.drain()
+        assert await asyncio.wait_for(reader.read(), 0.5) == b""
+        writer.close()
+        await writer.wait_closed()
+    assert failure.result() == "backend_unreachable"
+
+
+@pytest.mark.asyncio
+async def test_unset_first_token_timeout_keeps_inactivity_behavior(tmp_path):
+    async def endpoint(reader, writer):
+        await request_body(reader)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+        writer.write(b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n')
+        await writer.drain()
+        await asyncio.sleep(0.5)
+
+    async with endpoint_server(endpoint) as port:
+        selected = ResolvedEndpoint(
+            "local",
+            f"http://127.0.0.1:{port}/v1",
+            None,
+            "local",
+            1,
+            connect_timeout_seconds=0.3,
+            read_timeout_seconds=0.3,
+            inactivity_timeout_seconds=0.04,
+        )
+        assert selected.first_token_timeout_seconds is None
+        with capture_timeouts() as observed:
+            async with cli._endpoint_relay(selected, tmp_path) as path:
+                reader, writer = await asyncio.open_unix_connection(str(path))
+                writer.write(REQUEST)
+                await writer.drain()
+                await asyncio.wait_for(reader.read(), 1)
+                writer.close()
+                await writer.wait_closed()
+            assert [(event.source, event.phase, event.limit_seconds) for event in observed.events] == [
+                ("opencode_relay", "inactivity", 0.04)
+            ]
+
+
+@pytest.mark.asyncio
+async def test_non_sse_response_ignores_first_token_timeout(tmp_path):
+    async def endpoint(reader, writer):
+        await request_body(reader)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+        writer.write(b'{"id":')
+        await writer.drain()
+        await asyncio.sleep(0.5)
+
+    async with endpoint_server(endpoint) as port:
+        selected = ResolvedEndpoint(
+            "local",
+            f"http://127.0.0.1:{port}/v1",
+            None,
+            "local",
+            1,
+            connect_timeout_seconds=0.3,
+            read_timeout_seconds=0.3,
+            inactivity_timeout_seconds=0.04,
+            first_token_timeout_seconds=0.3,
+        )
+        with capture_timeouts() as observed:
+            async with cli._endpoint_relay(selected, tmp_path) as path:
+                reader, writer = await asyncio.open_unix_connection(str(path))
+                writer.write(REQUEST)
+                await writer.drain()
+                await asyncio.wait_for(reader.read(), 1)
+                writer.close()
+                await writer.wait_closed()
+            assert [(event.source, event.phase, event.limit_seconds) for event in observed.events] == [
+                ("opencode_relay", "inactivity", 0.04)
+            ]

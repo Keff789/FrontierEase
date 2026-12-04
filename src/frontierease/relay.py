@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,6 +20,8 @@ from .tls import endpoint_ssl_context
 
 MAX_HEADERS_BYTES = 65536
 MAX_REQUEST_BYTES = 16 * 1024 * 1024
+_MAX_SSE_LINE_BYTES = 65536
+_FIRST_TOKEN_FIELDS = ("content", "reasoning_content", "reasoning", "tool_calls")
 _HEADER_NAME = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
 _HOP_HEADERS = {
     b"connection",
@@ -33,8 +36,77 @@ _HOP_HEADERS = {
 }
 
 
-def _record_timeout(phase: Literal["connect", "read", "inactivity"], seconds: float) -> None:
+def _record_timeout(phase: Literal["connect", "read", "inactivity", "first_token"], seconds: float) -> None:
     record_timeout("opencode_relay", phase, seconds)
+
+
+def _event_has_first_token(payload: bytes) -> bool:
+    if not payload.startswith(b"{"):
+        return False
+    try:
+        event = json.loads(payload)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(event, dict):
+        return False
+    choices = event.get("choices")
+    if not isinstance(choices, list):
+        return False
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        finish_reason = choice.get("finish_reason")
+        if finish_reason is not None and finish_reason != "":
+            return True
+        delta = choice.get("delta")
+        if isinstance(delta, dict) and any(delta.get(field) for field in _FIRST_TOKEN_FIELDS):
+            return True
+    return False
+
+
+class _FirstTokenDetector:
+    """Bounded incremental SSE scanner for the first non-empty delta or finish_reason."""
+
+    def __init__(self, max_line_bytes: int = _MAX_SSE_LINE_BYTES) -> None:
+        self._buffer = bytearray()
+        self._max_line_bytes = max_line_bytes
+        self._oversized = False
+        self.found = False
+
+    def feed(self, chunk: bytes) -> bool:
+        if self.found or not chunk:
+            return self.found
+        view = memoryview(chunk)
+        offset = 0
+        while offset < len(view):
+            newline = chunk.find(b"\n", offset)
+            if self._oversized:
+                if newline == -1:
+                    return False
+                offset = newline + 1
+                self._oversized = False
+                continue
+            end = len(view) if newline == -1 else newline
+            piece_len = end - offset
+            if len(self._buffer) + piece_len > self._max_line_bytes:
+                self._buffer.clear()
+                if newline == -1:
+                    self._oversized = True
+                    return False
+                offset = newline + 1
+                continue
+            self._buffer.extend(view[offset:end])
+            if newline == -1:
+                break
+            line = bytes(self._buffer).rstrip(b"\r")
+            self._buffer.clear()
+            offset = newline + 1
+            if line.startswith(b"data:"):
+                payload = line[5:].strip()
+                if _event_has_first_token(payload):
+                    self.found = True
+                    return True
+        return False
 
 
 @asynccontextmanager
@@ -56,6 +128,8 @@ async def endpoint_relay(
     connect_limit = endpoint.connect_timeout_seconds or endpoint.timeout_seconds
     read_limit = endpoint.read_timeout_seconds or endpoint.timeout_seconds
     idle_limit = endpoint.inactivity_timeout_seconds or endpoint.timeout_seconds
+    first_token_limit = endpoint.first_token_timeout_seconds
+    httpx_read_limit = max(read_limit, first_token_limit) if first_token_limit is not None else read_limit
     origin = f"{parsed.scheme}://{parsed.netloc}"
     base = parsed.path.rstrip("/")
     completion_path = base + "/chat/completions"
@@ -78,7 +152,7 @@ async def endpoint_relay(
         verify=tls,
         trust_env=False,
         follow_redirects=False,
-        timeout=httpx.Timeout(connect=connect_limit, read=read_limit, write=idle_limit, pool=connect_limit),
+        timeout=httpx.Timeout(connect=connect_limit, read=httpx_read_limit, write=idle_limit, pool=connect_limit),
         limits=httpx.Limits(max_connections=8, max_keepalive_connections=0),
     ) as client:
 
@@ -132,7 +206,10 @@ async def endpoint_relay(
                             headers.append((name, value))
                     headers += [(b"Host", parsed.netloc.encode("ascii")), (b"Connection", b"close")]
 
+                    body_sent_at = asyncio.get_running_loop().time()
+
                     async def upload() -> AsyncIterator[bytes]:
+                        nonlocal body_sent_at
                         remaining = length
                         while remaining:
                             try:
@@ -145,6 +222,7 @@ async def endpoint_relay(
                                 raise ValueError("Truncated relay request")
                             remaining -= len(block)
                             yield block
+                        body_sent_at = asyncio.get_running_loop().time()
 
                     content = upload() if length else b""
                     inference = request[0] == b"POST" and target == completion_path
@@ -180,17 +258,43 @@ async def endpoint_relay(
                             response_header += b"Transfer-Encoding: chunked\r\n"
                         await write(writer, response_header + b"Connection: close\r\n\r\n")
                         if body_expected:
+                            content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                            use_first_token = (
+                                first_token_limit is not None
+                                and 200 <= code < 300
+                                and content_type == "text/event-stream"
+                            )
+                            detector = _FirstTokenDetector() if use_first_token else None
+                            first_token_deadline = (
+                                body_sent_at + first_token_limit
+                                if use_first_token and first_token_limit is not None
+                                else None
+                            )
                             chunks = response.aiter_raw()
                             while True:
+                                awaiting_first_token = detector is not None and not detector.found
                                 try:
-                                    async with asyncio.timeout(idle_limit if idle_limit < read_limit else None):
-                                        chunk = await anext(chunks)
+                                    if awaiting_first_token:
+                                        assert first_token_deadline is not None
+                                        async with asyncio.timeout_at(first_token_deadline):
+                                            chunk = await anext(chunks)
+                                    else:
+                                        async with asyncio.timeout(
+                                            idle_limit if idle_limit < httpx_read_limit else None
+                                        ):
+                                            chunk = await anext(chunks)
                                 except StopAsyncIteration:
                                     break
                                 except asyncio.TimeoutError:
-                                    _record_timeout("inactivity", idle_limit)
+                                    if awaiting_first_token:
+                                        assert first_token_limit is not None
+                                        _record_timeout("first_token", first_token_limit)
+                                    else:
+                                        _record_timeout("inactivity", idle_limit)
                                     raise
                                 if chunk:
+                                    if awaiting_first_token and detector is not None:
+                                        detector.feed(chunk)
                                     await write(writer, f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
                             # Omit the terminal chunk on upstream framing errors.
                             await write(writer, b"0\r\n\r\n")
@@ -206,7 +310,7 @@ async def endpoint_relay(
             except httpx.PoolTimeout:
                 _record_timeout("connect", connect_limit)
             except httpx.ReadTimeout:
-                _record_timeout("read", read_limit)
+                _record_timeout("read", httpx_read_limit)
             except httpx.WriteTimeout:
                 _record_timeout("inactivity", idle_limit)
             except (
