@@ -33,6 +33,7 @@ from typing import Any
 from .errors import BackendError
 
 _SCHEMA_VERSION = 1
+_OWNER_RECHECK_SECONDS = 0.5
 _OWNER_ID = re.compile(r"[0-9a-f]{32}")
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS scheduler_meta(version INTEGER NOT NULL);
@@ -344,9 +345,11 @@ class SharedScheduler:
         if self._socket is not None:
             loop.add_reader(self._socket.fileno(), self._drain)
 
-    def _watch_owners(self, owners: list[sqlite3.Row]) -> None:
+    def _watch_owners(self, owners: list[sqlite3.Row]) -> bool:
+        """Return whether any peer lacks kernel exit notification."""
         if self._loop is None:
-            return
+            return bool(owners)
+        needs_recheck = False
         live = {owner["owner_id"] for owner in owners if owner["owner_id"] != self.owner_id}
         for owner_id in set(self._pidfds) - live:
             self._loop.remove_reader(self._pidfds[owner_id])
@@ -358,13 +361,20 @@ class SharedScheduler:
             try:
                 fd = os.pidfd_open(owner["pid"], 0)
             except (OSError, AttributeError):
+                needs_recheck = True
                 continue
             if _process_identity(owner["pid"]) != owner["identity"]:
                 os.close(fd)
                 self._event.set()
                 continue
-            self._pidfds[owner_id] = fd
-            self._loop.add_reader(fd, self._owner_exit, owner_id)
+            try:
+                self._loop.add_reader(fd, self._owner_exit, owner_id)
+            except (OSError, NotImplementedError):
+                os.close(fd)
+                needs_recheck = True
+            else:
+                self._pidfds[owner_id] = fd
+        return needs_recheck
 
     def _owner_exit(self, owner_id: str) -> None:
         fd = self._pidfds.pop(owner_id, None)
@@ -402,7 +412,8 @@ class SharedScheduler:
 
         Cancelling this await only removes its unstarted request. It cannot revoke
         a reservation already returned to a worker. Queue waiters use local
-        notifications and owner-death events, without interval status polling.
+        notifications and owner-death events. When pidfds are blocked, the scheduler
+        rechecks owner identity locally while clients stay in the same blocking call.
         """
         self._assert_open()
         self._ensure_loop()
@@ -460,7 +471,7 @@ class SharedScheduler:
                             _workspace_conflict(current_ticket, other) for other in quarantined
                         ):
                             raise BackendError("scheduler_quarantined")
-                self._watch_owners(owners)
+                needs_recheck = self._watch_owners(owners)
                 if row is None:
                     raise BackendError("queue_timeout")
                 if row["state"] == "granted":
@@ -470,11 +481,11 @@ class SharedScheduler:
                 if remaining <= 0:
                     raise BackendError("queue_timeout")
                 try:
-                    async with asyncio.timeout(remaining):
+                    wait = min(remaining, _OWNER_RECHECK_SECONDS) if needs_recheck else remaining
+                    async with asyncio.timeout(wait):
                         await self._event.wait()
                 except TimeoutError:
-                    # A lost wakeup is recovered at the queue deadline. Recheck
-                    # once before deciding; expired tickets cannot be dispatched.
+                    # Reconcile a missed notification without extending the queue deadline.
                     continue
         except BaseException:
             self._discard_unstarted(ticket_id, generation)

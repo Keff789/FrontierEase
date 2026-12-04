@@ -162,7 +162,8 @@ async def test_cancellation_when_queue_signal_completes_does_not_hand_out_grant(
         peer.close()
 
 
-async def test_crashed_process_quarantines_only_its_grant(tmp_path):
+@pytest.mark.parametrize("pidfd_available", [True, False])
+async def test_crashed_process_quarantines_only_its_grant(tmp_path, monkeypatch, pidfd_available):
     state = tmp_path / "state"
     child_code = textwrap.dedent("""
         import asyncio, sys
@@ -178,6 +179,12 @@ async def test_crashed_process_quarantines_only_its_grant(tmp_path):
     worker = await asyncio.create_subprocess_exec(
         sys.executable, "-c", child_code, str(state), stdout=asyncio.subprocess.PIPE
     )
+    if not pidfd_available:
+
+        def deny_pidfd(_pid, _flags):
+            raise PermissionError("synthetic pidfd restriction")
+
+        monkeypatch.setattr("frontierease.scheduler.os.pidfd_open", deny_pidfd, raising=False)
     scheduler = SharedScheduler(state)
     try:
         ticket = (await asyncio.wait_for(worker.stdout.readline(), 4)).decode().strip()
