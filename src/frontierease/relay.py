@@ -61,12 +61,15 @@ async def endpoint_relay(
     completion_path = base + "/chat/completions"
     allowed_paths = {base + "/models", completion_path}
     connections: set[asyncio.Task[None]] = set()
+    peers: set[asyncio.StreamWriter] = set()
+    closing = False
     limit = asyncio.Semaphore(8)
 
     async def write(writer: asyncio.StreamWriter, body: bytes) -> None:
         writer.write(body)
         try:
-            await asyncio.wait_for(writer.drain(), idle_limit)
+            async with asyncio.timeout(idle_limit):
+                await writer.drain()
         except asyncio.TimeoutError:
             _record_timeout("inactivity", idle_limit)
             raise
@@ -81,12 +84,11 @@ async def endpoint_relay(
 
         async def connected(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             task = asyncio.current_task()
-            if task is not None:
-                connections.add(task)
             try:
                 async with limit:
                     try:
-                        header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), idle_limit)
+                        async with asyncio.timeout(idle_limit):
+                            header = await reader.readuntil(b"\r\n\r\n")
                     except asyncio.TimeoutError:
                         _record_timeout("inactivity", idle_limit)
                         raise
@@ -134,7 +136,8 @@ async def endpoint_relay(
                         remaining = length
                         while remaining:
                             try:
-                                block = await asyncio.wait_for(reader.read(min(65536, remaining)), idle_limit)
+                                async with asyncio.timeout(idle_limit):
+                                    block = await reader.read(min(65536, remaining))
                             except asyncio.TimeoutError:
                                 _record_timeout("inactivity", idle_limit)
                                 raise
@@ -180,11 +183,8 @@ async def endpoint_relay(
                             chunks = response.aiter_raw()
                             while True:
                                 try:
-                                    chunk = (
-                                        await asyncio.wait_for(chunks.__anext__(), idle_limit)
-                                        if idle_limit < read_limit
-                                        else await chunks.__anext__()
-                                    )
+                                    async with asyncio.timeout(idle_limit if idle_limit < read_limit else None):
+                                        chunk = await anext(chunks)
                                 except StopAsyncIteration:
                                     break
                                 except asyncio.TimeoutError:
@@ -220,17 +220,29 @@ async def endpoint_relay(
                 pass  # The child receives a closed connection; no source/secret log.
             finally:
                 writer.close()
+                peers.discard(writer)
                 if task is not None:
                     connections.discard(task)
 
+        def accepted(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            if closing:
+                writer.close()
+                return
+            peers.add(writer)
+            connections.add(asyncio.create_task(connected(reader, writer)))
+
         socket_path = runtime / "endpoint.sock"
-        server = await asyncio.start_unix_server(connected, path=str(socket_path), limit=MAX_HEADERS_BYTES)
+        server = await asyncio.start_unix_server(accepted, path=str(socket_path), limit=MAX_HEADERS_BYTES)
         socket_path.chmod(0o600)
         try:
             yield socket_path
         finally:
+            closing = True
             server.close()
-            await server.wait_closed()
-            for task in tuple(connections):
+            for peer in tuple(peers):
+                peer.close()
+            pending = tuple(connections)
+            for task in pending:
                 task.cancel()
-            await asyncio.gather(*tuple(connections), return_exceptions=True)
+            await asyncio.gather(*pending, return_exceptions=True)
+            await server.wait_closed()

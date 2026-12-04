@@ -20,7 +20,7 @@ For a wheel installation, use a wheel and matching `requirements.lock.txt` from 
 uv sync --locked --python 3.12
 frontierease_bundle="$(mktemp -d)"
 uv build --wheel --no-build-isolation --out-dir "$frontierease_bundle"
-uv export --locked --no-dev --no-emit-project --format requirements-txt \
+uv export --locked --no-dev --no-emit-project --no-header --format requirements-txt \
   --output-file "$frontierease_bundle/requirements.lock.txt"
 (
   cd "$frontierease_bundle"

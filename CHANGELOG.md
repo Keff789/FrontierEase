@@ -4,6 +4,10 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-04
+
+- Disconnect active inference relay and ACP egress peers before waiting for listener shutdown. This lets cancellation clean up a stalled connection without waiting for the backend.
+
 ## [0.1.0] - 2026-12-04
 
 - Adopt the FrontierEase name and `frontierease` package, CLI, and MCP identity. Keep the InferSplice CLI, Python imports, and existing configuration and state compatible.
