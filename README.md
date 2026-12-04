@@ -8,7 +8,7 @@ Observable, measurable orchestration for heterogeneous AI models and coding agen
 
 FrontierEase is an early-stage open-source project for delegating software engineering tasks across local models, hosted model APIs and existing coding agents through the Model Context Protocol (MCP).
 
-> **Project status: pre-alpha / development.** The product is not yet available for installation. The architecture and capabilities below describe the intended design, not implemented or validated functionality.
+> **Project status: pre-alpha / development.** This branch provides a locally installable foundation candidate. The roadmap tracks release gates and future capabilities.
 
 ## Why FrontierEase?
 
@@ -54,7 +54,14 @@ For the detailed design, see [Architecture and vision](docs/architecture.md).
 
 ## Getting started
 
-The intended package, CLI and MCP server identifier is `frontierease`, with configuration under `~/.config/frontierease/`. These are planned identifiers, not published packages or supported commands. Installation instructions and verified integration examples will be published after the first working prototype. No package or release is currently advertised.
+The local candidate has been verified on Linux with Python 3.11 and 3.12. Follow the [installation and first MCP connection guide](docs/install.md) for a locked source or wheel installation, an offline readiness check and Codex setup. OpenCode and explicitly configured ACP agents require Bubblewrap.
+
+```sh
+uv sync --locked --no-dev
+.venv/bin/frontierease --help
+```
+
+Configure one MCP stdio server with the executable `.venv/bin/frontierease` from this checkout. Pass `--config` with the absolute path of a local copy of the [sample configuration](examples/frontierease.yaml). The server starts with zero configured routes when no configuration is supplied. Run it as an unprivileged user. The [Rutherford integration decision](docs/rutherford.md) describes the active compatibility paths and release gates.
 
 ## Project documentation
 
@@ -68,4 +75,4 @@ The intended package, CLI and MCP server identifier is `frontierease`, with conf
 
 ## License and upstream
 
-[Rutherford](https://github.com/chapmanjw/rutherford-mcp-server) (MIT) is the selected primary upstream for the planned MCP/ACP agent foundation. FrontierEase adds direct inference, independent verification, telemetry and resource-aware orchestration. PAL and OpenClink remain conceptual references. The migration is planned, not implemented. Upstream selection, license compatibility and attribution must be verified before importing code. No new license grant is asserted by this planning README.
+FrontierEase product contributions are distributed under [Apache-2.0](LICENSE). The vendored Rutherford source retains its [MIT license](third-party/rutherford/LICENSE) and upstream attribution. See [NOTICE](NOTICE) and the [source provenance and licensing record](docs/source-provenance.md).

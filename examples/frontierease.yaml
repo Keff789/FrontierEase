@@ -1,0 +1,83 @@
+# Copy outside the repository and pass --config /absolute/path/config.yaml.
+# No endpoint is contacted while loading this file. Agents start disabled.
+workspaces: [] # Add explicit absolute directories before delegation.
+allow_write: false
+max_parallel: 2
+timeout_seconds: 120
+# For long development jobs, select timeout_profile: development and omit
+# explicit timeout_seconds values to use the 600-second profile defaults.
+# job_wait_timeout_seconds: 600
+# job_queue_timeout_seconds: 600
+# job_cleanup_timeout_seconds: 10
+
+providers:
+  local-inference:
+    name: Operator supplied local inference
+    protocol: openai-compatible
+  subscription:
+    name: Official Codex CLI authentication
+    protocol: cli
+
+endpoints:
+  local:
+    provider: local-inference
+    # Set to the actual loopback listener, including its API prefix.
+    # Example structure only: http://127.0.0.1:<actual-port>/v1
+    base_url: ${INFERSPLICE_LOCAL_URL}
+    locality: local
+    # Set this only if the selected local server requires a key:
+    # api_key_env: INFERSPLICE_LOCAL_API_KEY
+    timeout_seconds: 120
+    max_parallel: 2
+
+models:
+  local-model:
+    name: ${INFERSPLICE_LOCAL_MODEL}
+    provider: local-inference
+    endpoint: local
+    max_output_tokens: 1024
+    allowed_tasks: [ask, delegate]
+  codex-default:
+    name: default # Uses the official CLI default; no model ID is invented.
+    provider: subscription
+    allowed_tasks: [delegate]
+
+agents:
+  local-coder:
+    backend: opencode
+    enabled: false
+    locality: local
+    models: [local-model]
+    timeout_seconds: 120
+    max_parallel: 1
+  codex:
+    backend: codex
+    enabled: false
+    locality: external
+    models: [codex-default]
+    timeout_seconds: 120
+    max_parallel: 1
+
+# A local ACP route uses a provider with protocol: cli and a delegate-only
+# model such as codex-default above. Use a separate provider/model alias for
+# the executable you chose. Delegate with write omitted or false.
+#  local-acp:
+#    backend: acp
+#    enabled: false
+#    locality: local
+#    executable: /absolute/path/to/operator-reviewed-agent
+#    acp_args: [acp]
+#    acp_executable_sha256: <64 lowercase hex characters>
+#    models: [local-acp-default]
+
+# For an authenticated external ACP agent, configure an explicit CLI provider
+# and model, set locality: external, and keep real paths and hosts in private
+# configuration. The caller must pass allow_external: true for each task.
+#    acp_profile:
+#      home: /absolute/path/to/dedicated-client-home
+#      support_directory: /absolute/path/to/readonly-launcher-support
+#    acp_egress_hosts: [agent-service.example.com]
+#    acp_session_continuation: false
+#    acp_allow_write: false
+#    acp_read_options: {} # Advertised ACP option IDs and values only.
+#    acp_write_options: {}

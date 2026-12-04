@@ -4,13 +4,13 @@ This is a product-oriented engineering project. Optimize for reproducible behavi
 
 ## Layout
 
-Target layout after upstream selection (not yet implemented):
+Repository layout
 
 ```text
 .github/               CI and issue/PR templates
 docs/                  Canonical documentation
   adr/                 Architecture decision records
-src/infer_splice/       Product code
+src/frontierease/       Product code
 tests/                 Unit, integration and end-to-end tests
 examples/              Minimal working configuration examples
 benchmarks/            Versioned evaluation tasks and runners
@@ -19,7 +19,8 @@ AGENTS.md              Coding-agent rules
 CONTRIBUTING.md        Engineering standards
 SECURITY.md            Security policy
 CHANGELOG.md           User-visible changes
-LICENSE                After upstream/license verification
+LICENSE                FrontierEase product license
+NOTICE                 Upstream attribution
 pyproject.toml         Packaging and tool configuration
 uv.lock                Dependency lock
 ```
@@ -43,3 +44,7 @@ Typed interfaces, validated configuration, explicit errors, timeouts, safe subpr
 Semantic Versioning, Unreleased changelog, reviewed version tags, clean-environment install tests, compatibility and migration notes. No automated publishing before maintainer approval. No unsupported capability claims.
 
 Use the [PR template](.github/pull_request_template.md) for review.
+
+## Contribution rights
+
+Submit only work you are authorized to contribute under [Apache-2.0](LICENSE). Identify reused material, its source revision and its license in the change description. Obtain authorization from any employer or other rights holder where required. Preserve existing third-party terms and notices. See the [source provenance and licensing record](docs/source-provenance.md).

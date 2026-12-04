@@ -15,7 +15,7 @@ Status: proposed, pre-alpha. FrontierEase coordinates existing coding agents and
 
 Consultation sends a prompt to a model without autonomous shell/file access; delegation starts a coding runtime with authorized tools. Model API compatibility does not guarantee agentic tool-calling compatibility.
 
-Initial tools: list_models, list_agents, ask, delegate, health_check. Later: capabilities, providers, parallel delegation, task status/result/cancel, session continuation, consensus. Proposed feedback tools: report_feedback, report_issue, get_task_trace, get_diagnostics and get_statistics; prioritize the first two. Retain useful upstream tools during migration. Validate public schemas and return structured errors.
+The MCP server exposes model, agent and provider discovery, health, direct consultation, delegation and feedback. Rutherford owns the background job store used by compact synchronous and asynchronous delegation. Session continuation and richer trace queries remain future work. Public schemas validate arguments and return structured errors. See [Rutherford integration](rutherford.md) for job and timeout semantics.
 
 Native first: ordinary user, isolated Python environment, no containers required for server. Containers may be used for reproducible benchmark environments. No public endpoint in MVP. Official subscription-backed CLI authentication is distinct from API credentials.
 

@@ -1,0 +1,59 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "frontierease"
+version = "0.1.0"
+description = "Local model consultation and isolated ACP coding delegation over MCP"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0 AND MIT"
+license-files = ["LICENSE", "NOTICE", "third-party/rutherford/LICENSE"]
+dependencies = [
+  "agent-client-protocol==0.12.1",
+  "mcp==1.30.0",
+  "httpx>=0.28,<1",
+  "pydantic>=2.13,<3",
+  "psutil>=7,<8",
+  "python-toon==0.2.0",
+  "jsonschema>=4.20,<5",
+  "PyYAML>=6,<7",
+]
+
+[project.scripts]
+frontierease = "frontierease.__main__:main"
+infersplice = "frontierease.__main__:main"
+
+[dependency-groups]
+dev = ["hatchling==1.33.0", "fastmcp==3.4.10", "pytest>=8.3,<10", "pytest-asyncio>=1.4,<2", "pytest-cov>=6,<8", "pytest-timeout>=2.3,<3", "cryptography>=46,<52", "ruff", "black", "mypy", "types-PyYAML", "types-jsonschema", "types-psutil", "pip-audit", "build"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/frontierease", "src/infersplice", "src/rutherford"]
+artifacts = ["src/rutherford/roles/*.md"]
+exclude = ["/src/rutherford/server.py", "/src/rutherford/__main__.py"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["integration: opt-in external or native runtime tests"]
+
+[tool.black]
+line-length = 120
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.coverage.run]
+source = ["frontierease"]
+branch = true
+patch = ["subprocess"]
+
+[tool.coverage.report]
+fail_under = 80
+show_missing = true

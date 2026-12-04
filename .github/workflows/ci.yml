@@ -42,6 +42,8 @@ jobs:
           ).decode().split("\0")
           for name in filter(None, tracked):
               path = Path(name)
+              if path.is_relative_to(Path("third-party/rutherford/test-support")):
+                  continue  # Unmodified upstream fixtures for a partial source import.
               content = path.read_text(encoding="utf-8")
               if re.search(r"^(<<<<<<< |>>>>>>> )", content, re.M):
                   errors.append(f"{path}: unresolved merge marker")
@@ -58,5 +60,52 @@ jobs:
                       errors.append(f"{path}: broken relative link {target}")
           if errors:
               raise SystemExit("\n".join(errors))
-          print("Bootstrap documentation checks passed; runtime tests not yet configured.")
+          print("Repository documentation checks passed.")
           PY
+
+  product-checks:
+    name: Product checks (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools and sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          pipx install uv==0.9.13
+      - name: Install locked dependencies
+        run: uv sync --locked --python ${{ matrix.python }}
+      - name: Lint, type check and format new integration boundaries
+        run: |
+          uv run --locked ruff check src/frontierease src/infersplice tests benchmarks scripts
+          uv run --locked mypy
+          uv run --locked black --check \
+            src/frontierease/acp_runtime.py src/frontierease/cli_text.py src/frontierease/egress.py src/frontierease/jobs.py \
+            tests/test_infersplice_acp.py tests/test_infersplice_acp_options.py tests/test_infersplice_acp_profiles.py \
+            tests/test_infersplice_continuation.py tests/test_infersplice_egress.py scripts/test_rutherford.py
+      - name: Deterministic product tests and coverage
+        run: |
+          uv run --locked python -m pytest -q -m 'not integration' --cov --cov-report=term
+          uv run --locked python -m pytest -q benchmarks/tests
+      - name: Vendored Rutherford regressions
+        if: matrix.python == '3.12'
+        run: uv run --locked python scripts/test_rutherford.py
+      - name: Build and verify installed MCP
+        run: |
+          uv build --no-build-isolation --wheel --out-dir "$RUNNER_TEMP/frontierease-wheel"
+          uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/frontierease-smoke"
+          uv export --locked --no-dev --no-emit-project -o "$RUNNER_TEMP/frontierease-requirements.txt"
+          uv pip install --python "$RUNNER_TEMP/frontierease-smoke/bin/python" --require-hashes -r "$RUNNER_TEMP/frontierease-requirements.txt"
+          uv pip install --python "$RUNNER_TEMP/frontierease-smoke/bin/python" --no-deps "$RUNNER_TEMP"/frontierease-wheel/*.whl
+          candidate_version="$(uv run --locked python -c 'import importlib.metadata as m; print(m.version("frontierease"))')"
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/frontierease-smoke/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py" "$candidate_version"
+      - name: Dependency audit
+        if: matrix.python == '3.12'
+        run: uv run --locked pip-audit --local

@@ -1,6 +1,18 @@
 # Continuous integration and release gates
 
-CI is required from the first working implementation. The bootstrap workflow initially checks repository documentation and hygiene only; green bootstrap CI does not imply runtime correctness.
+The workflow checks documentation and repository hygiene, then runs the product and installed-wheel checks on Linux and Python 3.11 and 3.12. The vendored Rutherford suite and dependency audit run on Python 3.12.
+
+```sh
+uv sync --locked
+uv run --locked ruff check src/frontierease src/infersplice tests benchmarks scripts
+uv run --locked mypy
+uv run --locked python -m pytest -q -m 'not integration' --cov --cov-report=term
+uv run --locked python -m pytest -q benchmarks/tests
+uv run --locked python scripts/test_rutherford.py
+uv run --locked pip-audit --local
+```
+
+Install Bubblewrap and enable unprivileged user namespaces for the process-isolation tests. The Rutherford runner stages the pinned fixtures in their original layout and imports the current vendored source. The upstream standalone distribution version assertion is replaced by the installed FrontierEase MCP version check.
 
 ## Pull requests and main
 

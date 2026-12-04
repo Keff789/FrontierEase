@@ -4,7 +4,10 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
-- Adopt the FrontierEase product name (formerly InferSplice); planned runtime identifiers are `frontierease`.
+## [0.1.0] - 2026-12-04
+
+- Adopt the FrontierEase name and `frontierease` package, CLI, and MCP identity. Keep the InferSplice CLI, Python imports, and existing configuration and state compatible.
+- License cleared FrontierEase product contributions under Apache-2.0 and preserve the vendored Rutherford MIT license.
 
 - Establish product vision, contribution standards, security policy and evaluation design.
 - Establish continuous integration requirements.
@@ -14,4 +17,13 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 - Select Rutherford as the primary upstream for the future ACP foundation; retain PAL/OpenClink as conceptual references and require a clean, license-reviewed migration. Design only.
 
-No product release or validated runtime capability is available yet.
+- Integrate vendored Rutherford for read-only ACP delegation and local registry discovery through the native FrontierEase MCP server.
+- Port direct inference, Codex and OpenCode adapters, per-endpoint TLS policy, telemetry and feedback, monitoring, and independent verification fixtures into the candidate.
+- Add locked native installation, installed-wheel MCP smoke and deterministic product and Rutherford regression gates.
+
+- Add Rutherford-backed job submission, compact blocking waits, bounded queues, and explicit job cancellation.
+- Add an opt-in development timeout profile and return upstream connection failures without waiting for native CLI retries.
+- Recognize official ACP sign-in requirements and preserve agent authentication details inside the configured runtime.
+
+- Support explicitly approved authenticated ACP profiles with dedicated cache isolation, HTTPS destination enforcement, and confirmed native session options.
+- Add scoped continuation handles for ACP sessions on synchronous and asynchronous delegation.
