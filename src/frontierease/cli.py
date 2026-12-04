@@ -628,7 +628,9 @@ def _normalize_metrics(metadata: dict[str, Any], backend: str) -> TaskMetricsVal
     cached = (
         source.get("cached_input_tokens")
         if backend == "codex"
-        else cache.get("read") if isinstance(cache, dict) else None
+        else cache.get("read")
+        if isinstance(cache, dict)
+        else None
     )
     if type(cached) is int and 0 <= cached <= 2**63 - 1:
         result["cache_read_tokens"] = cached

@@ -242,7 +242,11 @@ class CLIStreamCapture:
             else (
                 "mixed"
                 if self._stderr_json and self._stderr_text
-                else "json" if self._stderr_json else "text" if self._stderr_text else "empty"
+                else "json"
+                if self._stderr_json
+                else "text"
+                if self._stderr_text
+                else "empty"
             )
         )
         code = self.return_code if self.return_code is None or -255 <= self.return_code <= 255 else None
