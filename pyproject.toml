@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
 name = "infersplice"
-version = "0.1.0"
+version = "0.1.0rc1"
 description = "Local model consultation and isolated ACP coding delegation over MCP"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,7 +24,7 @@ dependencies = [
 infersplice = "infersplice.__main__:main"
 
 [dependency-groups]
-dev = ["fastmcp==3.4.10", "pytest>=8.3,<10", "pytest-asyncio>=1.4,<2", "pytest-cov>=6,<8", "pytest-timeout>=2.3,<3", "cryptography>=46,<52", "ruff", "black", "mypy", "types-PyYAML", "types-jsonschema", "types-psutil", "pip-audit", "build"]
+dev = ["hatchling==1.33.0", "fastmcp==3.4.10", "pytest>=8.3,<10", "pytest-asyncio>=1.4,<2", "pytest-cov>=6,<8", "pytest-timeout>=2.3,<3", "cryptography>=46,<52", "ruff", "black", "mypy", "types-PyYAML", "types-jsonschema", "types-psutil", "pip-audit", "build"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/infersplice", "src/rutherford"]

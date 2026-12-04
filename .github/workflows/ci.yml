@@ -98,13 +98,14 @@ jobs:
         run: uv run --locked python scripts/test_rutherford.py
       - name: Build and verify installed MCP
         run: |
-          uv build --wheel --out-dir "$RUNNER_TEMP/infersplice-wheel"
+          uv build --no-build-isolation --wheel --out-dir "$RUNNER_TEMP/infersplice-wheel"
           uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/infersplice-smoke"
           uv export --locked --no-dev --no-emit-project -o "$RUNNER_TEMP/infersplice-requirements.txt"
           uv pip install --python "$RUNNER_TEMP/infersplice-smoke/bin/python" --require-hashes -r "$RUNNER_TEMP/infersplice-requirements.txt"
           uv pip install --python "$RUNNER_TEMP/infersplice-smoke/bin/python" --no-deps "$RUNNER_TEMP"/infersplice-wheel/*.whl
+          candidate_version="$(uv run --locked python -c 'import importlib.metadata as m; print(m.version("infersplice"))')"
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/infersplice-smoke/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py" 0.1.0
+          "$RUNNER_TEMP/infersplice-smoke/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py" "$candidate_version"
       - name: Dependency audit
         if: matrix.python == '3.12'
         run: uv run --locked pip-audit --local

@@ -4,7 +4,7 @@ InferSplice uses the [reviewed Rutherford revision](https://github.com/chapmanjw
 
 | Path | Provenance and role |
 | --- | --- |
-| `src/rutherford/` | Vendored Rutherford. The first import preserves its original files. The integration patches add an opt-in bounded ACP journal and preserve incomplete ACP stop reasons in the normalized result. |
+| `src/rutherford/` | Vendored Rutherford. The first import preserves its original files. The integration patches bound the ACP journal, preserve incomplete stop reasons, confirm advertised ACP options, and retain cancelled jobs until their cleanup completes. |
 | `third-party/rutherford/tests/` and `test-support/` | Pinned upstream tests and their build and documentation fixtures. |
 | `src/infersplice/`, `benchmarks/`, and `tests/test_infersplice_*.py` | InferSplice components ported from the private functional reference, with integration changes reviewed separately. The legacy transport parser, its fixture corpus and the inherited coverage configuration were left out. The product coverage gate is configured in the new native package manifest. |
 | `src/infersplice/acp_runtime.py` and `cli_text.py` | New integration code. The ACP wrapper configures Rutherford under the product policy. The native CLI adapter reads assistant messages from the supported JSON event formats. |

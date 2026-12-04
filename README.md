@@ -52,11 +52,11 @@ For the detailed design, see [Architecture and vision](docs/architecture.md).
 
 ## Getting started
 
-The local candidate has been verified on Linux with Python 3.11 and 3.12. OpenCode and explicitly configured local ACP agents require Bubblewrap. Install from this checkout with [uv](https://docs.astral.sh/uv/).
+The local candidate has been verified on Linux with Python 3.11 and 3.12. Follow the [installation and first MCP connection guide](docs/install.md) for a locked source or wheel installation, an offline readiness check and Codex setup. OpenCode and explicitly configured ACP agents require Bubblewrap.
 
 ```sh
-uv sync --locked
-uv run --locked infersplice --help
+uv sync --locked --no-dev
+.venv/bin/infersplice --help
 ```
 
 Configure one MCP stdio server with the executable `.venv/bin/infersplice` from this checkout. Pass `--config` with the absolute path of a local copy of the [sample configuration](examples/infersplice.yaml). The server starts with zero configured routes when no configuration is supplied. Run it as an unprivileged user. The [Rutherford integration decision](docs/rutherford.md) describes the active compatibility paths and release gates.
