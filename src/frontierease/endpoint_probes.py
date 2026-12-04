@@ -99,7 +99,8 @@ async def _catalog(endpoint: ResolvedEndpoint) -> dict[str, Any]:
             phase: Literal["read", "inactivity"] = "read" if read <= inactivity else "inactivity"
             while True:
                 try:
-                    chunk = await asyncio.wait_for(body.__anext__(), min(read, inactivity))
+                    async with asyncio.timeout(min(read, inactivity)):
+                        chunk = await anext(body)
                 except StopAsyncIteration:
                     break
                 except TimeoutError:
@@ -124,7 +125,8 @@ async def probe_endpoint(config: AppConfig, endpoint_id: str, *, allow_external:
     total = min(config.timeout_seconds, endpoint.timeout_seconds)
     started = time.perf_counter()
     try:
-        catalog = await asyncio.wait_for(_catalog(endpoint), total)
+        async with asyncio.timeout(total):
+            catalog = await _catalog(endpoint)
         models = _models(catalog)
     except TimeoutError:
         record_timeout("api", "task", total)

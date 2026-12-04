@@ -204,3 +204,15 @@ async def test_non_streaming_preserves_private_reasoning_and_opt_in_thinking(mon
     install(monkeypatch, body, content_type="application/json", check=payload)
     result = await api.ask(config(thinking="disabled"), "model", "synthetic")
     assert result["result"] == "answer" and "private" not in repr(result)
+
+
+async def test_consultation_cancelled_as_backend_finishes_has_no_success_reply(monkeypatch):
+    async def completing_request(_endpoint, _payload):
+        await asyncio.sleep(0)
+        caller.cancel()
+        return {"choices": [{"message": {"content": "Fixture"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(api, "_request", completing_request)
+    caller = asyncio.create_task(api.ask(config(), "model", "Synthetic", stream=True))
+    with pytest.raises(asyncio.CancelledError):
+        await caller

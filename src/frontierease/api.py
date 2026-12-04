@@ -98,7 +98,8 @@ async def _request(endpoint: ResolvedEndpoint, payload: dict[str, Any]) -> dict[
                 # The explicit body timer makes overlapping limits deterministic,
                 # including with in-memory transports that do not enforce I/O timeouts.
                 try:
-                    chunk = await asyncio.wait_for(body.__anext__(), body_limit)
+                    async with asyncio.timeout(body_limit):
+                        chunk = await anext(body)
                 except StopAsyncIteration:
                     break
                 except TimeoutError:
@@ -154,13 +155,13 @@ async def ask(
         payload["thinking"] = {"type": model.thinking}
     if model.reasoning_effort is not None:
         payload["reasoning_effort"] = model.reasoning_effort
+    task_limit = min(config.timeout_seconds, endpoint.timeout_seconds)
     started = time.perf_counter()
     try:
-        data = await asyncio.wait_for(
-            _request(endpoint, payload), timeout=min(config.timeout_seconds, endpoint.timeout_seconds)
-        )
+        async with asyncio.timeout(task_limit):
+            data = await _request(endpoint, payload)
     except TimeoutError:
-        record_timeout("api", "task", min(config.timeout_seconds, endpoint.timeout_seconds))
+        record_timeout("api", "task", task_limit)
         raise BackendError(
             "task_timeout", metrics=TaskMetrics(backend_roundtrip_ms=(time.perf_counter() - started) * 1000)
         ) from None
