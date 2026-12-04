@@ -39,7 +39,8 @@ def test_reasoning_effort_omission_preserves_existing_options(tmp_path):
     assert _definition(tmp_path, thinking="disabled")["options"] == {"thinking": {"type": "disabled"}}
 
 
-def test_rejected_unavailable_tool_attempt_keeps_normal_final_answer():
+def test_rejected_unavailable_tool_attempt_stays_fatal_even_with_a_final_answer():
+    # A rejected attempt cannot be told apart from a rejected edit whose success is merely claimed afterwards.
     stdout = _jsonl(
         {"type": "step_start"},
         {
@@ -51,14 +52,12 @@ def test_rejected_unavailable_tool_attempt_keeps_normal_final_answer():
         },
         {"type": "step_finish", "part": {"reason": "tool-calls", "tokens": {"input": 1, "output": 1, "total": 2}}},
         {"type": "step_start"},
-        {"type": "text", "part": {"text": "recovered answer"}},
+        {"type": "text", "part": {"text": "claimed answer"}},
         {"type": "step_finish", "part": {"reason": "stop", "tokens": {"input": 2, "output": 3, "total": 5}}},
     )
-    result = cli._parse_cli_output(stdout, "opencode", 0)
-    assert result.text == "recovered answer"
-    assert result.metrics["input_tokens"] == 3
-    assert result.metrics["output_tokens"] == 4
-    assert result.metrics["total_tokens"] == 7
+    with pytest.raises(BackendError) as raised:
+        cli._parse_cli_output(stdout, "opencode", 0)
+    assert raised.value.code == "cli_failed" and raised.value.failure_source == "tool_event"
 
 
 def test_unrecovered_tool_error_remains_fatal():

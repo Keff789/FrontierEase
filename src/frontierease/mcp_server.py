@@ -159,7 +159,7 @@ INSTRUCTIONS = (
     "delegate_blocking for one package or delegate_async followed by one wait_jobs call; never poll. Request "
     "compact results and file artifacts in the approved workspace, verify results independently, work directly "
     "when delegation is unsuitable or inefficient, avoid recursive delegation and uncontrolled retries. "
-    "Unknown usage stays unknown."
+    "Workers may have no shell: say so in the prompt and run tests yourself. Unknown usage stays unknown."
 )
 
 

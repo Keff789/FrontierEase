@@ -738,7 +738,6 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
     events: list[dict[str, Any]] = []
     malformed = False
     tool_error = False
-    hard_tool_error = False
     error_event = False
     length_seen = False
     for line in stdout.splitlines():
@@ -759,11 +758,6 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             state = part.get("state") if isinstance(part, dict) else None
             if isinstance(state, dict) and state.get("status") == "error":
                 tool_error = True
-                # A model asking for a tool the sandbox does not expose is a rejected attempt, not a tool
-                # execution failure; the run may recover. Every other tool error stays a technical failure.
-                message = state.get("error")
-                if not (isinstance(message, str) and message.startswith("Model tried to call unavailable tool")):
-                    hard_tool_error = True
         if kind == "step_finish":
             part = event.get("part")
             if isinstance(part, dict) and part.get("reason") == "length":
@@ -806,7 +800,7 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             raise failure("opencode_invalid_session", "protocol")
     if length_seen and not clean_final:
         raise failure("output_limit", "protocol")
-    if error_event or (hard_tool_error or (tool_error and not clean_final)) or code:
+    if error_event or tool_error or code:
         raise failure("cli_failed", source or "exit_status")
     if not answer:
         raise failure("cli_protocol_error", "protocol")
