@@ -116,6 +116,7 @@ class ProviderConfig(_CapableRecord):
 
 class EndpointConfig(_CapableRecord):
     provider: str
+    enabled: bool = True
     base_url: str = Field(repr=False)
     locality: Literal["local", "external"] = "local"
     api_key_env: str | None = Field(default=None, repr=False)
@@ -187,6 +188,8 @@ class ModelConfig(_CapableRecord):
     context_window: int | None = Field(default=None, ge=1, le=9_223_372_036_854_775_807)
     max_output_tokens: int = Field(default=1024, ge=1, le=1_048_576)
     reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh", "max", "none"] | None = None
+    thinking: Literal["enabled", "disabled"] | None = None
+    stream_include_usage: bool = False
     tool_calling: bool = False
     multimodal: bool = False
     allowed_tasks: list[Literal["ask", "delegate"]] = Field(default_factory=_default_model_tasks)
@@ -525,6 +528,8 @@ def resolve_endpoint_id(config: AppConfig, endpoint_id: str, *, allow_external: 
     endpoint = config.endpoints.get(endpoint_id)
     if endpoint is None:
         raise BackendError("unknown_endpoint")
+    if not endpoint.enabled:
+        raise BackendError("endpoint_disabled")
     if endpoint.locality == "external" and allow_external is not True:
         raise BackendError("external_permission_required")
     reference = _REFERENCE.fullmatch(endpoint.base_url)

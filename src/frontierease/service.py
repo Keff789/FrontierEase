@@ -30,6 +30,7 @@ from .capabilities import (
 )
 from .config import AgentConfig, AppConfig, ModelConfig, resolve_endpoint
 from .diagnostics import TimeoutCapture, capture_timeouts, record_timeout
+from .endpoint_probes import probe_endpoint
 from .errors import BackendError
 from .feedback import (
     Feedback,
@@ -57,6 +58,7 @@ class OperationArguments(TypedDict, total=False):
     required_capabilities: dict[str, RequirementInput]
     optional_capabilities: dict[str, RequirementInput]
     session_handle: str
+    stream: bool
 
 
 class FeedbackArguments(TypedDict, total=False):
@@ -154,7 +156,11 @@ class Service:
         layers = self._model_layers(model)
         if agent is not None:
             layers.append(Layer("agent", agent.capabilities))
-        layers.append(operation_layer(operation, write=args.get("write", False) and self.config.allow_write))
+        layers.append(
+            operation_layer(
+                operation, write=args.get("write", False) and self.config.allow_write, stream=args.get("stream", False)
+            )
+        )
         report.update(match_capabilities(layers, requirements))
         if not report["eligible"]:
             raise BackendError("capability_unavailable")
@@ -179,7 +185,9 @@ class Service:
                     "locality": locality,
                     "endpoint": model.endpoint,
                     "agents": list(agents),
-                    "ask": model.endpoint is not None and "ask" in model.allowed_tasks,
+                    "ask": model.endpoint is not None
+                    and self.config.endpoints[model.endpoint].enabled
+                    and "ask" in model.allowed_tasks,
                     "capabilities": describe_capabilities(self._model_layers(model)),
                 }
             )
@@ -227,6 +235,20 @@ class Service:
             "max_parallel": self.config.max_parallel,
             "backend_probe": "configuration_only",
         }
+
+    async def probe_endpoint(self, endpoint_id: str, *, allow_external: bool = False) -> dict[str, Any]:
+        """Run explicit model discovery under the same execution and egress limits as inference."""
+        if os.environ.get("INFERSPLICE_DELEGATION_DEPTH", "0") != "0":
+            raise BackendError("recursive_delegation")
+        endpoint = self.config.endpoints.get(endpoint_id)
+        if endpoint is None:
+            raise BackendError("unknown_endpoint")
+        if not endpoint.enabled:
+            raise BackendError("endpoint_disabled")
+        if endpoint.locality != "local" and not allow_external:
+            raise BackendError("external_denied")
+        with self._slot({("endpoint", endpoint_id): endpoint.max_parallel}):
+            return await probe_endpoint(self.config, endpoint_id, allow_external=allow_external)
 
     @contextmanager
     def _slot(
@@ -296,12 +318,19 @@ class Service:
                 if "ask" not in model.allowed_tasks:
                     raise BackendError("task_not_allowed")
                 endpoint = self.config.endpoints[model.endpoint]
+                if not endpoint.enabled:
+                    raise BackendError("endpoint_disabled")
                 if endpoint.locality != "local" and not args.get("allow_external", False):
                     raise BackendError("external_denied")
                 self._check_capabilities(args, operation, model, capability_match)
                 with self._slot({("endpoint", model.endpoint): endpoint.max_parallel}):
+                    streaming = {"stream": True} if args.get("stream", False) else {}
                     ask_result = await api.ask(
-                        self.config, model_key, args["prompt"], allow_external=args.get("allow_external", False)
+                        self.config,
+                        model_key,
+                        args["prompt"],
+                        allow_external=args.get("allow_external", False),
+                        **streaming,
                     )
                 metrics = TaskMetrics(**ask_result.get("metrics", {}))
                 output = ask_result["result"]

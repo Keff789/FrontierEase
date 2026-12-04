@@ -24,10 +24,13 @@ from tests.test_infersplice_opencode_stdio import _require_bwrap_namespaces
 pytestmark = pytest.mark.integration
 
 
+@pytest.mark.parametrize("native_options", [False, True])
 @pytest.mark.parametrize("git_project", [False, True])
 @pytest.mark.parametrize("write_allowed", [False, True])
 @pytest.mark.asyncio
-async def test_native_opencode_read_edit_roundtrip_obeys_workspace_permission(tmp_path, git_project, write_allowed):
+async def test_native_opencode_read_edit_roundtrip_obeys_workspace_permission(
+    tmp_path, git_project, write_allowed, native_options
+):
     configured = os.environ.get("INFERSPLICE_TEST_OPENCODE_BINARY")
     if not configured:
         pytest.skip("Set INFERSPLICE_TEST_OPENCODE_BINARY to a verified native OpenCode 1.2.21 executable")
@@ -71,6 +74,9 @@ async def test_native_opencode_read_edit_roundtrip_obeys_workspace_permission(tm
             assert headers["authorization"] == "Bearer synthetic-selected-key"
             payload = json.loads(await reader.readexactly(int(headers["content-length"])))
             assert payload["model"] == "fixture-served-model"
+            if native_options:
+                assert payload["max_tokens"] == 2048
+                assert payload["thinking"] == {"type": "enabled"}
             requests.append(payload)
             if not payload.get("stream"):
                 # The background title uses the non-streaming completion API.
@@ -121,6 +127,9 @@ async def test_native_opencode_read_edit_roundtrip_obeys_workspace_permission(tm
                 finish = "tool_calls"
             elif main_requests == 2:
                 assert "return a - b" in tool_messages[0]["content"]
+                if native_options:
+                    assistant = next(message for message in payload["messages"] if message.get("tool_calls"))
+                    assert assistant["reasoning_content"] == "Synthetic private reasoning before reading."
                 delta = {
                     "role": "assistant",
                     "tool_calls": [
@@ -142,6 +151,12 @@ async def test_native_opencode_read_edit_roundtrip_obeys_workspace_permission(tm
                 # A final text claim must never hide an actual rejected edit.
                 delta = {"role": "assistant", "content": "Synthetic addition fix completed"}
                 finish = "stop"
+            if native_options:
+                delta["reasoning_content"] = (
+                    "Synthetic private reasoning before reading."
+                    if main_requests == 1
+                    else "Synthetic private reasoning before the next action."
+                )
             chunks = [
                 {
                     "id": "chatcmpl-fixture",
@@ -177,7 +192,10 @@ async def test_native_opencode_read_edit_roundtrip_obeys_workspace_permission(tm
     port = server.sockets[0].getsockname()[1]
     assert port != cli.RELAY_PORT
     agent = AgentConfig(backend="opencode", executable=str(binary), locality="local")
-    model = ModelConfig(name="fixture-served-model", provider="local", tool_calling=True)
+    model_options = (
+        {"context_window": 65536, "max_output_tokens": 2048, "thinking": "enabled"} if native_options else {}
+    )
+    model = ModelConfig(name="fixture-served-model", provider="local", tool_calling=True, **model_options)
     selected = ResolvedEndpoint("local", f"http://127.0.0.1:{port}/v1", "synthetic-selected-key", "local", 20)
     try:
         task = cli.run_agent(

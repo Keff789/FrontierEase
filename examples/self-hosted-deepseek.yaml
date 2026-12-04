@@ -1,0 +1,39 @@
+# Disabled operator template for a self-hosted DeepSeek V4.1 Flash 1017 deployment.
+# Supply the real endpoint and served model name through your private environment.
+timeout_profile: development
+max_parallel: 2
+workspaces: []
+allow_write: false
+
+providers:
+  self-hosted-deepseek:
+    protocol: openai-compatible
+
+endpoints:
+  deepseek-local:
+    provider: self-hosted-deepseek
+    enabled: false
+    base_url: ${FRONTIEREASE_DEEPSEEK_URL}
+    locality: local
+    # api_key_env: FRONTIEREASE_DEEPSEEK_API_KEY
+    # ca_file_env: FRONTIEREASE_DEEPSEEK_CA_FILE
+    max_parallel: 1
+
+models:
+  deepseek-flash:
+    provider: self-hosted-deepseek
+    endpoint: deepseek-local
+    name: ${FRONTIEREASE_DEEPSEEK_MODEL_ID}
+    display_name: DeepSeek V4.1 Flash 1017 (self-hosted)
+    allowed_tasks: [ask, delegate]
+    # Configure context_window and max_output_tokens after verifying the server limits.
+    # thinking: enabled
+    # stream_include_usage: true
+
+agents:
+  deepseek-coder:
+    backend: opencode
+    locality: local
+    enabled: false
+    models: [deepseek-flash]
+    max_parallel: 1

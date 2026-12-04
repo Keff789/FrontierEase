@@ -4,6 +4,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Prepare a disabled self-hosted DeepSeek profile using the shared OpenAI-compatible transport. Add explicit endpoint health and discovery, direct SSE consultation, and round-trip output throughput telemetry.
+
 ## [0.1.0] - 2026-12-04
 
 - Adopt the FrontierEase name and `frontierease` package, CLI, and MCP identity. Keep the InferSplice CLI, Python imports, and existing configuration and state compatible.

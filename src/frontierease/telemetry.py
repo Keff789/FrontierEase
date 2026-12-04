@@ -145,6 +145,14 @@ class TaskMetrics:
             if not valid:
                 raise ValueError(f"{field.name} must be a nonnegative finite measurement or None")
 
+    @property
+    def output_tokens_per_second(self) -> float | None:
+        """Derive effective output rate without changing the saved telemetry format."""
+        if self.output_tokens is None or self.backend_roundtrip_ms is None or self.backend_roundtrip_ms <= 0:
+            return None
+        rate = self.output_tokens * 1000 / self.backend_roundtrip_ms
+        return rate if math.isfinite(rate) and rate <= 1e308 else None
+
 
 @dataclass(frozen=True)
 class TaskRecord:
@@ -168,7 +176,9 @@ class TaskRecord:
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible record with nested metrics and explicit nulls."""
-        return asdict(self)
+        record = asdict(self)
+        record["metrics"]["output_tokens_per_second"] = self.metrics.output_tokens_per_second
+        return record
 
 
 class TelemetryStore:
@@ -329,7 +339,7 @@ class TelemetryStore:
                 usage_scope=usage_scope,
                 metrics=TaskMetrics(),
             )
-            values = record.to_dict()
+            values = asdict(record)
             values["metrics_json"] = json.dumps(values.pop("metrics"), allow_nan=False)
             columns = ",".join(values)
             placeholders = ",".join("?" for _ in values)
@@ -805,6 +815,7 @@ class TelemetryStore:
         records = self.list_tasks(root_task_id=root_task_id)
         columns = [field.name for field in fields(TaskRecord) if field.name != "metrics"]
         columns.extend(field.name for field in fields(TaskMetrics))
+        columns.append("output_tokens_per_second")
         with self._export_file(path) as output:
             writer = csv.DictWriter(output, fieldnames=columns)
             writer.writeheader()

@@ -234,11 +234,13 @@ def match_capabilities(layers: Sequence[Layer], requirements: Requirements) -> d
     }
 
 
-def operation_layer(operation: str, *, write: bool = False) -> Layer:
+def operation_layer(operation: str, *, write: bool = False, stream: bool = False) -> Layer:
     """Application limitations override configured backend capability claims."""
     unavailable = {"session_resume", "shell_execution"}
     if operation == "ask":
-        unavailable.update({"streaming", "tool_calling", "parallel_tool_calls", "vision", "structured_output"})
+        unavailable.update({"tool_calling", "parallel_tool_calls", "vision", "structured_output"})
+        if not stream:
+            unavailable.add("streaming")
     if operation != "delegate" or not write:
         unavailable.add("workspace_write")
     return Layer(

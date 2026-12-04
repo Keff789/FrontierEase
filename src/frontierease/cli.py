@@ -327,6 +327,15 @@ def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: 
     if endpoint.api_key:
         # A reference to a single selected credential, never an inline secret.
         options["apiKey"] = "{env:INFERSPLICE_ENDPOINT_API_KEY}"
+    definition: dict[str, Any] = {"name": model_name}
+    if model.context_window is not None or "max_output_tokens" in model.model_fields_set:
+        # OpenCode requires both fields and uses zero for an unknown context size.
+        definition["limit"] = {"context": model.context_window or 0, "output": model.max_output_tokens}
+    if model.thinking is not None:
+        definition["options"] = {"thinking": {"type": model.thinking}}
+        if model.thinking == "enabled":
+            definition["reasoning"] = True
+            definition["interleaved"] = {"field": "reasoning_content"}
     return {
         "$schema": "https://opencode.ai/config.json",
         "enabled_providers": ["infersplice"],
@@ -335,7 +344,7 @@ def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: 
                 "npm": "@ai-sdk/openai-compatible",
                 "name": "FrontierEase configured endpoint",
                 "options": options,
-                "models": {model_name: {"name": model_name}},
+                "models": {model_name: definition},
             }
         },
         "model": "infersplice/" + model_name,

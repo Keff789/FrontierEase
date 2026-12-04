@@ -85,6 +85,7 @@ async def test_mcp_sdk_handler_preserves_cancellation_and_successful_reader_resu
         "cancel_job",
         "job_result",
         "health_check",
+        "probe_endpoint",
         "list_agents",
         "list_models",
         "list_providers",
