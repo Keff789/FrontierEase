@@ -77,6 +77,11 @@ def _validate_metadata(value: str | None, name: str, *, optional: bool = True) -
     return value
 
 
+def _validate_owner_id(owner_id: str | None) -> None:
+    if owner_id is not None and (not isinstance(owner_id, str) or re.fullmatch(r"[0-9a-f]{64}", owner_id) is None):
+        raise ValueError("Invalid task owner")
+
+
 class TaskMetricsValues(TypedDict, total=False):
     """Optional measurements accepted at the adapter-to-telemetry boundary."""
 
@@ -277,6 +282,12 @@ class TelemetryStore:
                     PRIMARY KEY(task_id,category,basis,component)
                 )""")
                 connection.execute("PRAGMA user_version=5")
+            # Additive ownership metadata keeps historical schema-5 readers compatible.
+            # Missing mappings remain operator-owned and cannot be claimed by an MCP service.
+            connection.execute("""CREATE TABLE IF NOT EXISTS task_owners (
+                    task_id TEXT PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,
+                    owner_id TEXT NOT NULL CHECK(length(owner_id)=64 AND owner_id NOT GLOB '*[^0-9a-f]*')
+                )""")
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -304,8 +315,10 @@ class TelemetryStore:
         agent_version: str | None = None,
         parent_task_id: str | None = None,
         usage_scope: str = "direct",
+        owner_id: str | None = None,
     ) -> TaskRecord:
-        """Start a root or child task, validating identifiers before writing anything."""
+        """Start a task and optionally bind it to a trusted caller in the same transaction."""
+        _validate_owner_id(owner_id)
         _validate_metadata(backend, "backend", optional=False)
         for name, value in (("model", model), ("model_version", model_version), ("agent_version", agent_version)):
             _validate_metadata(value, name)
@@ -346,6 +359,8 @@ class TelemetryStore:
             # Columns come from TaskRecord fields; every value uses a SQL parameter.
             query = f"INSERT INTO tasks ({columns}) VALUES ({placeholders})"  # nosec B608
             connection.execute(query, tuple(values.values()))
+            if owner_id is not None:
+                connection.execute("INSERT INTO task_owners(task_id,owner_id) VALUES (?,?)", (task_id, owner_id))
             return record
 
     def finish_task(
@@ -643,7 +658,9 @@ class TelemetryStore:
                     )
         return len(records)
 
-    def attach_issue(self, task_id: str, issue: Issue) -> IssueRecord:
+    def attach_issue(self, task_id: str, issue: Issue, *, owner_id: str | None = None) -> IssueRecord:
+        """Attach an issue, checking a supplied trusted owner before inspecting existing metadata."""
+        _validate_owner_id(owner_id)
         if not isinstance(task_id, str) or re.fullmatch(r"[a-f0-9]{32}", task_id) is None:
             raise ValueError("Invalid task identity")
         if not isinstance(issue, Issue):
@@ -651,7 +668,11 @@ class TelemetryStore:
         issue = Issue(**asdict(issue))
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            task = connection.execute("SELECT root_task_id,status FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            task = connection.execute(
+                "SELECT t.root_task_id,t.status FROM tasks t LEFT JOIN task_owners o ON o.task_id=t.task_id "
+                "WHERE t.task_id=? AND (? IS NULL OR o.owner_id=?)",
+                (task_id, owner_id, owner_id),
+            ).fetchone()
             if task is None:
                 raise KeyError("Unknown task")
             if task["status"] not in _TERMINAL_STATUSES:
@@ -682,8 +703,9 @@ class TelemetryStore:
             row["task_id"], row["root_task_id"], feedback.dimension, feedback.value, row["recorded_at"]
         )
 
-    def attach_feedback(self, task_id: str, feedback: Feedback) -> FeedbackRecord:
-        """Attach a final observation once; exact duplicates return the original record."""
+    def attach_feedback(self, task_id: str, feedback: Feedback, *, owner_id: str | None = None) -> FeedbackRecord:
+        """Attach one observation; a supplied trusted owner must own the task."""
+        _validate_owner_id(owner_id)
         if not isinstance(task_id, str) or re.fullmatch(r"[0-9a-f]{32}", task_id) is None:
             raise ValueError("Invalid task identity")
         if not isinstance(feedback, Feedback):
@@ -692,7 +714,11 @@ class TelemetryStore:
         feedback = Feedback(feedback.dimension, feedback.value)
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            task = connection.execute("SELECT root_task_id,status FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+            task = connection.execute(
+                "SELECT t.root_task_id,t.status FROM tasks t LEFT JOIN task_owners o ON o.task_id=t.task_id "
+                "WHERE t.task_id=? AND (? IS NULL OR o.owner_id=?)",
+                (task_id, owner_id, owner_id),
+            ).fetchone()
             if task is None:
                 raise KeyError("Task does not exist")
             if task["status"] not in _TERMINAL_STATUSES:

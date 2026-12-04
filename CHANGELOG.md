@@ -4,6 +4,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Add official user-scoped Claude Code registration and persistent delegation guidance.
+- Bind caller-reported feedback and issues to tasks created by the same MCP service instance while preserving operator history reads.
 - Prepare a disabled self-hosted DeepSeek profile using the shared OpenAI-compatible transport. Add explicit endpoint health and discovery, direct SSE consultation, and round-trip output throughput telemetry.
 
 ## [0.1.0] - 2026-12-04

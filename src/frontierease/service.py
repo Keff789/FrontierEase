@@ -92,6 +92,7 @@ class Service:
     def __init__(self, config: AppConfig, telemetry: TelemetryStore) -> None:
         self.config = config
         self.telemetry = telemetry
+        self._owner_id = secrets.token_hex(32)
         self._active: Counter[str | tuple[str, str]] = Counter()
         self._workspaces: list[tuple[Path, bool]] = []
         self._sessions: OrderedDict[str, _Continuation] = OrderedDict()
@@ -103,7 +104,9 @@ class Service:
             raise BackendError("invalid_feedback")
         try:
             value = arguments["count"] if "count" in arguments else arguments["value"]
-            record = self.telemetry.attach_feedback(arguments["task_id"], Feedback(arguments["dimension"], value))
+            record = self.telemetry.attach_feedback(
+                arguments["task_id"], Feedback(arguments["dimension"], value), owner_id=self._owner_id
+            )
         except KeyError:
             raise BackendError("unknown_task") from None
         except (ValueError, TypeError):
@@ -118,7 +121,7 @@ class Service:
                 arguments.get("state", "unresolved"),
                 arguments.get("component", "unknown"),
             )
-            record = self.telemetry.attach_issue(arguments["task_id"], issue)
+            record = self.telemetry.attach_issue(arguments["task_id"], issue, owner_id=self._owner_id)
         except KeyError:
             raise BackendError("unknown_task") from None
         except (ValueError, TypeError):
@@ -295,7 +298,10 @@ class Service:
         if operation == "ask" and model:
             backend = self.config.providers[model.provider].protocol
         record = self.telemetry.start_task(
-            backend=backend, model=model_key if model else None, model_version=model.version if model else None
+            backend=backend,
+            model=model_key if model else None,
+            model_version=model.version if model else None,
+            owner_id=self._owner_id,
         )
         metrics = None
         agent_version = None
