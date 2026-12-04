@@ -7,12 +7,13 @@ import os
 import re
 import secrets
 import shutil
+import tempfile
 import time
 from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Required, TypedDict
 
@@ -29,7 +30,7 @@ from .capabilities import (
     match_capabilities,
     operation_layer,
 )
-from .config import AgentConfig, AppConfig, ModelConfig, resolve_endpoint
+from .config import AgentConfig, AppConfig, ModelConfig, ResolvedEndpoint, resolve_endpoint, resolve_model_name
 from .diagnostics import TimeoutCapture, capture_timeouts, record_timeout
 from .endpoint_probes import probe_endpoint
 from .errors import BackendError
@@ -45,7 +46,7 @@ from .feedback import (
 )
 from .scheduler import SharedScheduler
 from .telemetry import TaskMetrics, TelemetryStore
-from .worker_cleanup import watch_workers
+from .worker_cleanup import Cleanup, current_cleanup, watch_workers
 
 
 class OperationArguments(TypedDict, total=False):
@@ -84,6 +85,7 @@ class _Continuation:
     session_id: str
     scope: str
     expires_at: float
+    data_directory: Path | None = None
 
 
 _SESSION_LIMIT = 100
@@ -105,6 +107,10 @@ class Service:
         self._active: Counter[str | tuple[str, str]] = Counter()
         self._workspaces: list[tuple[Path, bool]] = []
         self._sessions: OrderedDict[str, _Continuation] = OrderedDict()
+        self._native_states: dict[Path, Cleanup] = {}
+        self._native_inflight: set[Path] = set()
+        self._session_timer: asyncio.TimerHandle | None = None
+        self._closed = False
 
     def report_feedback(self, arguments: FeedbackArguments) -> dict[str, Any]:
         if arguments["dimension"] == "verifier_verdict":
@@ -249,6 +255,13 @@ class Service:
         }
 
     def close(self) -> None:
+        self._closed = True
+        if self._session_timer is not None:
+            self._session_timer.cancel()
+            self._session_timer = None
+        self._sessions.clear()
+        for directory in list(self._native_states):
+            self._discard_native_state(directory)
         if self._scheduler is not None:
             self._scheduler.close()
 
@@ -302,7 +315,7 @@ class Service:
     ) -> AsyncIterator[None]:
         shared, scheduler = self.config.shared_scheduling, self._scheduler
         if shared is None or scheduler is None:
-            with self._slot(limits, workspace, write):
+            with self._slot(limits, workspace, write), watch_workers():
                 yield
             return
         resources = {":".join(key) if isinstance(key, tuple) else key: limit for key, limit in limits.items()}
@@ -343,6 +356,8 @@ class Service:
         """Record attempts, including denied requests, without persisting user-supplied payloads."""
         if operation not in {"ask", "delegate"}:
             raise BackendError("unknown_operation")
+        if self._closed:
+            raise BackendError("service_closed")
         token = _queue_observations.set([] if self._scheduler is not None else None)
         try:
             with capture_timeouts() as diagnostics:
@@ -408,12 +423,10 @@ class Service:
                 metrics = TaskMetrics(**ask_result.get("metrics", {}))
                 output = ask_result["result"]
             else:
-                result = await self._delegate(args, agent, model, capability_match)
+                result, session_handle = await self._delegate(args, agent, model, capability_match)
                 output = result.text
                 agent_version = result.agent_version
                 metrics = TaskMetrics(**result.metrics)
-                if agent is not None and model is not None and agent.backend == "acp":
-                    session_handle = self._remember_session(result.session_id, args, agent, model)
             status = "completed"
             response: dict[str, Any] = {"ok": True, "result": output}
         except asyncio.CancelledError:
@@ -481,7 +494,7 @@ class Service:
         agent: AgentConfig | None,
         model: ModelConfig | None,
         capability_match: dict[str, Any],
-    ) -> cli.AgentResult:
+    ) -> tuple[cli.AgentResult, str | None]:
         if not agent or not agent.enabled:
             raise BackendError("agent_unavailable")
         workspace = cli.validate_workspace(args["workspace"], tuple(Path(p) for p in self.config.workspaces))
@@ -509,10 +522,34 @@ class Service:
             timeout = min(timeout, endpoint.timeout_seconds)
         self._check_capabilities(args, "delegate", model, capability_match, agent)
         async with self._admit(limits, workspace, write, provider=model.provider):
-            resume_session_id = self._claim_session(args, agent, model)
+            native = agent.backend == "opencode" and agent.opencode_session_continuation
+            scope = self._session_scope(args, agent, model, endpoint)
+            continuation = self._claim_session(args, agent, model, scope=scope)
+            resume_session_id = continuation.session_id if continuation is not None else None
+            data_directory = None
+            if native:
+                data_directory = continuation.data_directory if continuation is not None else self._new_native_state()
+                if data_directory is None or data_directory not in self._native_states:
+                    raise BackendError("unknown_session_handle")
+                tracking = current_cleanup()
+                assert tracking is not None
+                self._native_states[data_directory] = tracking
+                self._native_inflight.add(data_directory)
             started = time.perf_counter()
             try:
-                if resume_session_id is None:
+                if data_directory is not None:
+                    run = cli.run_agent(
+                        agent,
+                        args["prompt"],
+                        workspace,
+                        write,
+                        model,
+                        timeout,
+                        endpoint=endpoint,
+                        resume_session_id=resume_session_id,
+                        opencode_data_directory=data_directory,
+                    )
+                elif resume_session_id is None:
                     run = cli.run_agent(agent, args["prompt"], workspace, write, model, timeout, endpoint=endpoint)
                 else:
                     run = cli.run_agent(
@@ -526,8 +563,19 @@ class Service:
                         resume_session_id=resume_session_id,
                     )
                 if agent.backend == "acp":
-                    return await run
-                return await asyncio.wait_for(run, timeout)
+                    result = await run
+                else:
+                    async with asyncio.timeout(timeout):
+                        result = await run
+                if data_directory is not None:
+                    if self._native_states[data_directory].pending:
+                        raise BackendError("cli_cleanup_timeout")
+                    if self._closed:
+                        raise BackendError("service_closed")
+                handle = self._remember_session(
+                    result.session_id, args, agent, model, data_directory=data_directory, scope=scope
+                )
+                return result, handle
             except (TimeoutError, BackendError) as exc:
                 if isinstance(exc, BackendError) and exc.code not in {"timeout", "timed_out", "backend_timeout"}:
                     raise
@@ -540,8 +588,15 @@ class Service:
                         else TaskMetrics(backend_roundtrip_ms=(time.perf_counter() - started) * 1000)
                     ),
                 ) from None
+            finally:
+                if data_directory is not None:
+                    self._native_inflight.discard(data_directory)
+                    if not any(item.data_directory == data_directory for item in self._sessions.values()):
+                        self._discard_native_state(data_directory)
 
-    def _session_scope(self, args: OperationArguments, agent: AgentConfig, model: ModelConfig) -> str:
+    def _session_scope(
+        self, args: OperationArguments, agent: AgentConfig, model: ModelConfig, endpoint: ResolvedEndpoint | None = None
+    ) -> str:
         data = {
             "agent_id": args["agent"],
             "model_id": args["model"],
@@ -551,47 +606,112 @@ class Service:
             "model": model.model_dump(mode="json"),
             "provider": self.config.providers[model.provider].model_dump(mode="json"),
         }
-        return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
+        if agent.backend == "opencode" and agent.opencode_session_continuation:
+            data["endpoint"] = self.config.endpoints[model.endpoint].model_dump(mode="json") if model.endpoint else None
+            data["resolved_endpoint"] = asdict(endpoint) if endpoint is not None else None
+            data["resolved_model"] = resolve_model_name(model)
+        return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+    def _discard_native_state(self, directory: Path) -> None:
+        tracking = self._native_states.get(directory)
+        if tracking is None or tracking.pending or directory in self._native_inflight:
+            return
+        try:
+            shutil.rmtree(directory)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            # Keep failed deletion bounded and unavailable for continuation.
+            return
+        del self._native_states[directory]
+
+    def _new_native_state(self) -> Path:
+        self._prune_sessions()
+        while len(self._native_states) >= _SESSION_LIMIT:
+            oldest = next((key for key, value in self._sessions.items() if value.data_directory is not None), None)
+            if oldest is None:
+                raise BackendError("opencode_session_capacity")
+            previous = self._sessions.pop(oldest)
+            assert previous.data_directory is not None
+            self._discard_native_state(previous.data_directory)
+        directory = Path(tempfile.mkdtemp(prefix="frontierease-opencode-session-"))
+        self._native_states[directory] = Cleanup()
+        return directory
+
+    def _schedule_session_prune(self) -> None:
+        if self._session_timer is not None:
+            self._session_timer.cancel()
+            self._session_timer = None
+        expiries = [item.expires_at for item in self._sessions.values() if item.data_directory is not None]
+        if expiries and not self._closed:
+            self._session_timer = asyncio.get_running_loop().call_later(
+                max(0, min(expiries) - time.monotonic()), self._prune_sessions
+            )
 
     def _prune_sessions(self) -> None:
         now = time.monotonic()
         for handle, continuation in list(self._sessions.items()):
             if continuation.expires_at <= now:
                 del self._sessions[handle]
+                if continuation.data_directory is not None:
+                    self._discard_native_state(continuation.data_directory)
+        retained = {item.data_directory for item in self._sessions.values()}
+        for directory in list(self._native_states):
+            if directory not in retained:
+                self._discard_native_state(directory)
+        self._schedule_session_prune()
 
-    def _claim_session(self, args: OperationArguments, agent: AgentConfig, model: ModelConfig) -> str | None:
+    def _claim_session(
+        self, args: OperationArguments, agent: AgentConfig, model: ModelConfig, *, scope: str | None = None
+    ) -> _Continuation | None:
         if "session_handle" not in args:
             return None
-        if agent.backend != "acp" or not agent.acp_session_continuation:
+        native = agent.backend == "opencode" and agent.opencode_session_continuation
+        if not native and (agent.backend != "acp" or not agent.acp_session_continuation):
             raise BackendError("acp_continuation_disabled")
         handle = args["session_handle"]
         if not isinstance(handle, str) or not _SESSION_HANDLE.fullmatch(handle):
             raise BackendError("invalid_session_handle")
         self._prune_sessions()
         continuation = self._sessions.get(handle)
-        if continuation is None or continuation.scope != self._session_scope(args, agent, model):
+        if continuation is None or continuation.scope != (scope or self._session_scope(args, agent, model)):
             raise BackendError("unknown_session_handle")
         # Claim before the next await. A failed or cancelled turn can change the
         # agent's conversation, so its handle is consumed rather than replayed.
         del self._sessions[handle]
-        return continuation.session_id
+        self._schedule_session_prune()
+        return continuation
 
     def _remember_session(
-        self, session_id: str | None, args: OperationArguments, agent: AgentConfig, model: ModelConfig
+        self,
+        session_id: str | None,
+        args: OperationArguments,
+        agent: AgentConfig,
+        model: ModelConfig,
+        *,
+        data_directory: Path | None = None,
+        scope: str | None = None,
     ) -> str | None:
-        if not agent.acp_session_continuation or session_id is None:
+        native = agent.backend == "opencode" and agent.opencode_session_continuation
+        if not native and (not agent.acp_session_continuation or session_id is None):
             return None
+        if native and (not isinstance(session_id, str) or not cli.OPENCODE_SESSION_ID.fullmatch(session_id)):
+            raise BackendError("opencode_invalid_session")
         if not isinstance(session_id, str) or not 1 <= len(session_id.encode("utf-8")) <= 4096:
             raise BackendError("acp_invalid_session")
         if any(ord(char) < 32 for char in session_id):
             raise BackendError("acp_invalid_session")
         self._prune_sessions()
         while len(self._sessions) >= _SESSION_LIMIT:
-            self._sessions.popitem(last=False)
+            _, previous = self._sessions.popitem(last=False)
+            if previous.data_directory is not None:
+                self._discard_native_state(previous.data_directory)
         handle = secrets.token_hex(24)
         self._sessions[handle] = _Continuation(
             session_id=session_id,
-            scope=self._session_scope(args, agent, model),
+            scope=scope or self._session_scope(args, agent, model),
             expires_at=time.monotonic() + _SESSION_TTL_SECONDS,
+            data_directory=data_directory,
         )
+        self._schedule_session_prune()
         return handle

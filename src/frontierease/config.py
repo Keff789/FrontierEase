@@ -259,6 +259,7 @@ class AgentConfig(_CapableRecord):
     acp_egress_hosts: list[str] = Field(default_factory=list, max_length=32, repr=False)
     acp_allow_write: bool = False
     acp_session_continuation: bool = False
+    opencode_session_continuation: bool = False
     acp_read_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     acp_write_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     models: list[str] = Field(default_factory=list)
@@ -304,6 +305,8 @@ class AgentConfig(_CapableRecord):
 
     @model_validator(mode="after")
     def valid_locality(self) -> AgentConfig:
+        if self.opencode_session_continuation and self.backend != "opencode":
+            raise ValueError("OpenCode continuation requires the OpenCode backend")
         if AGENT_ROUTES[self.backend].external_only and self.locality != "external":
             raise ValueError("This agent requires explicit external permission")
         if self.backend == "acp":

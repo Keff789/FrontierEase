@@ -9,8 +9,10 @@ import asyncio
 import json
 import math
 import os
+import re
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import time
@@ -35,6 +37,7 @@ SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 SUPPORTED_CODEX_VERSION = "0.172.0"
 SUPPORTED_OPENCODE_VERSION = "1.2.21"
 RELAY_PORT = 18761
+OPENCODE_SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{26}")
 
 
 @dataclass(frozen=True)
@@ -406,6 +409,26 @@ def _bwrap_command(executable: str, workspace: Path, runtime: Path, write: bool)
     return argv
 
 
+def _opencode_state_directory(path: Path, workspace: Path) -> Path:
+    """Accept only the selected private conversation directory, outside the workspace."""
+    try:
+        canonical = path.resolve(strict=True)
+        details = canonical.stat()
+    except (OSError, RuntimeError):
+        raise BackendError("opencode_session_state_unavailable") from None
+    if (
+        canonical != path
+        or not stat.S_ISDIR(details.st_mode)
+        or details.st_uid != os.getuid()
+        or stat.S_IMODE(details.st_mode) & 0o077
+        or canonical.is_relative_to(workspace)
+        or workspace.is_relative_to(canonical)
+        or Path.home().resolve().is_relative_to(canonical)
+    ):
+        raise BackendError("opencode_session_state_unsafe")
+    return canonical
+
+
 async def _run_agent(
     agent: AgentConfig,
     prompt: str,
@@ -415,6 +438,7 @@ async def _run_agent(
     timeout: float,
     endpoint: ResolvedEndpoint | None = None,
     resume_session_id: str | None = None,
+    opencode_data_directory: Path | None = None,
 ) -> AgentResult:
     """Execute a supported agent; routing/consent/concurrency belong to service."""
     if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
@@ -429,8 +453,15 @@ async def _run_agent(
                 agent, model, prompt, workspace, write, timeout, resume_session_id=resume_session_id
             )
         return await run_local_acp(agent, model, prompt, workspace, write, timeout)
-    if resume_session_id is not None:
+    native_continuation = agent.backend == "opencode" and agent.opencode_session_continuation
+    if opencode_data_directory is not None and not native_continuation:
+        raise BackendError("opencode_continuation_disabled")
+    if native_continuation and opencode_data_directory is None:
+        raise BackendError("opencode_session_state_required")
+    if resume_session_id is not None and not native_continuation:
         raise BackendError("acp_continuation_required")
+    if resume_session_id is not None and not OPENCODE_SESSION_ID.fullmatch(resume_session_id):
+        raise BackendError("opencode_invalid_session")
     executable = _executable(agent)
     env = _environment()
     from .config import resolve_model_name
@@ -494,9 +525,13 @@ async def _run_agent(
             if any(character in str(workspace) for character in "*?[]"):
                 raise BackendError("workspace_denied")
             env.pop("CODEX_HOME", None)
+            env["HOME"] = str(runtime / "home")
             env["OPENCODE_TEST_HOME"] = str(runtime / "home")
             for kind in ("CONFIG", "DATA", "CACHE", "STATE"):
                 env["XDG_" + kind + "_HOME"] = str(runtime / kind.lower())
+            if opencode_data_directory is not None:
+                opencode_data_directory = _opencode_state_directory(opencode_data_directory, workspace)
+                env["XDG_DATA_HOME"] = str(opencode_data_directory)
             env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "true"
             env["OPENCODE_DISABLE_EXTERNAL_SKILLS"] = "true"
             env["OPENCODE_DISABLE_CLAUDE_CODE"] = "true"
@@ -508,6 +543,8 @@ async def _run_agent(
             if endpoint.api_key:
                 env["INFERSPLICE_ENDPOINT_API_KEY"] = endpoint.api_key
             wrapper = _bwrap_command(executable, workspace, runtime, write)
+            if opencode_data_directory is not None:
+                wrapper[-1:-1] = ["--bind", str(opencode_data_directory), str(opencode_data_directory)]
             with observe_cli(agent.backend, "sandbox_probe") as capture:
                 code, stdout, stderr = await _run_process(
                     wrapper + ["/bin/true"], cwd=runtime, env=env, timeout=min(timeout, 5), capture=capture
@@ -540,6 +577,8 @@ async def _run_agent(
             ]
             if model.reasoning_effort:
                 argv += ["--variant", model.reasoning_effort]
+            if resume_session_id is not None:
+                argv += ["--session", resume_session_id]
         else:
             raise BackendError("backend_unavailable")
         with observe_cli(agent.backend, "agent") as capture:
@@ -564,7 +603,10 @@ async def _run_agent(
                     argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture
                 )
             capture.result(code, stdout, stderr)
-            return _parse_cli_output(stdout, agent.backend, code)
+            result = _parse_cli_output(stdout, agent.backend, code, capture_session=native_continuation)
+            if resume_session_id is not None and result.session_id != resume_session_id:
+                raise BackendError("opencode_invalid_session")
+            return result
 
 
 def _normalize_metrics(metadata: dict[str, Any], backend: str) -> TaskMetricsValues:
@@ -683,7 +725,7 @@ def _observed_cli_metrics(events: list[dict[str, Any]], backend: str, malformed:
     return _normalize_metrics(metadata, backend)
 
 
-def _parse_cli_output(stdout: str, backend: str, code: int) -> AgentResult:
+def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: bool = False) -> AgentResult:
     """Classify native failures while retaining safe observed usage, never text."""
     events: list[dict[str, Any]] = []
     malformed = False
@@ -719,7 +761,28 @@ def _parse_cli_output(stdout: str, backend: str, code: int) -> AgentResult:
         answer = final_text(events, backend)
     except ValueError:
         raise failure("cli_protocol_error", "protocol") from None
-    return AgentResult(answer, version, metrics)
+    session_id = None
+    if capture_session:
+        completed = [event for event in events if event.get("type") == "step_finish"]
+        final = completed[-1] if completed else {}
+        part = final.get("part")
+        session_id = final.get("sessionID")
+        if (
+            malformed
+            or not isinstance(session_id, str)
+            or not OPENCODE_SESSION_ID.fullmatch(session_id)
+            or not isinstance(part, dict)
+            or part.get("type") != "step-finish"
+            or part.get("reason") != "stop"
+            or part.get("sessionID") != session_id
+            or any(
+                event.get("sessionID", session_id) != session_id
+                or (isinstance(event.get("part"), dict) and event["part"].get("sessionID", session_id) != session_id)
+                for event in events
+            )
+        ):
+            raise failure("opencode_invalid_session", "protocol")
+    return AgentResult(answer, version, metrics, session_id=session_id)
 
 
 async def run_agent(
@@ -731,6 +794,7 @@ async def run_agent(
     timeout: float,
     endpoint: ResolvedEndpoint | None = None,
     resume_session_id: str | None = None,
+    opencode_data_directory: Path | None = None,
 ) -> AgentResult:
     """Apply one total deadline, including startup, probes, and model work."""
     if any(
@@ -742,14 +806,30 @@ async def run_agent(
         raise BackendError("timeout")
     started = time.monotonic()
     try:
-        if resume_session_id is None:
+        if opencode_data_directory is not None:
+            run = _run_agent(
+                agent,
+                prompt,
+                workspace,
+                write,
+                model,
+                timeout,
+                endpoint,
+                resume_session_id=resume_session_id,
+                opencode_data_directory=opencode_data_directory,
+            )
+        elif resume_session_id is None:
             run = _run_agent(agent, prompt, workspace, write, model, timeout, endpoint)
         else:
             run = _run_agent(
                 agent, prompt, workspace, write, model, timeout, endpoint, resume_session_id=resume_session_id
             )
         # ACP owns its execution deadline and releases its session after complete teardown.
-        result = await run if agent.backend == "acp" else await asyncio.wait_for(run, timeout)
+        if agent.backend == "acp":
+            result = await run
+        else:
+            async with asyncio.timeout(timeout):
+                result = await run
     except asyncio.TimeoutError:
         raise BackendError("timeout") from None
     except BackendError as exc:
