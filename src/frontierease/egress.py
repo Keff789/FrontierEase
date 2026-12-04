@@ -291,10 +291,11 @@ async def scoped_proxy(
     finally:
         closing = True
         server.close()
-        await server.wait_closed()
         for peer in tuple(peers):
             peer.close()
-        for task in tuple(connections):
+        pending = tuple(connections)
+        for task in pending:
             task.cancel()
-        await asyncio.gather(*tuple(connections), return_exceptions=True)
+        await asyncio.gather(*pending, return_exceptions=True)
+        await server.wait_closed()
         path.unlink(missing_ok=True)

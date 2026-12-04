@@ -45,10 +45,11 @@ async def endpoint_server(handler):
         yield port
     finally:
         server.close()
-        await server.wait_closed()
-        for task in tuple(tasks):
+        pending = tuple(tasks)
+        for task in pending:
             task.cancel()
-        await asyncio.gather(*tuple(tasks), return_exceptions=True)
+        await asyncio.gather(*pending, return_exceptions=True)
+        await server.wait_closed()
         assert not failures, failures
 
 
@@ -246,3 +247,29 @@ async def test_truncated_upstream_body_is_not_forwarded_as_complete(tmp_path, fr
                     with pytest.raises(httpx.RemoteProtocolError):
                         await client.post("http://relay/v1/chat/completions", content=b"{}")
         assert (observed.http_attempts, observed.http_headers, observed.http_completed) == (1, 1, 0)
+
+
+async def test_shutdown_disconnects_an_open_stream_without_waiting_for_backend_timeout(tmp_path):
+    peer_closed = asyncio.Event()
+
+    async def stalled(reader, writer):
+        await request_body(reader)
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+        await writer.drain()
+        if await reader.read() == b"":
+            peer_closed.set()
+
+    async with endpoint_server(stalled) as port:
+        selected = ResolvedEndpoint("fixture", f"http://127.0.0.1:{port}/v1", None, "local", 60)
+        downstream = None
+        try:
+            async with asyncio.timeout(1), relay.endpoint_relay(selected, tmp_path) as path:
+                reader, downstream = await asyncio.open_unix_connection(str(path))
+                downstream.write(REQUEST)
+                await downstream.drain()
+                assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200")
+            assert await asyncio.wait_for(reader.read(), 1) == b""
+            await asyncio.wait_for(peer_closed.wait(), 1)
+        finally:
+            if downstream is not None:
+                downstream.close()

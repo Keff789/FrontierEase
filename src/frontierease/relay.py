@@ -61,6 +61,8 @@ async def endpoint_relay(
     completion_path = base + "/chat/completions"
     allowed_paths = {base + "/models", completion_path}
     connections: set[asyncio.Task[None]] = set()
+    peers: set[asyncio.StreamWriter] = set()
+    closing = False
     limit = asyncio.Semaphore(8)
 
     async def write(writer: asyncio.StreamWriter, body: bytes) -> None:
@@ -81,8 +83,6 @@ async def endpoint_relay(
 
         async def connected(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             task = asyncio.current_task()
-            if task is not None:
-                connections.add(task)
             try:
                 async with limit:
                     try:
@@ -220,17 +220,29 @@ async def endpoint_relay(
                 pass  # The child receives a closed connection; no source/secret log.
             finally:
                 writer.close()
+                peers.discard(writer)
                 if task is not None:
                     connections.discard(task)
 
+        def accepted(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            if closing:
+                writer.close()
+                return
+            peers.add(writer)
+            connections.add(asyncio.create_task(connected(reader, writer)))
+
         socket_path = runtime / "endpoint.sock"
-        server = await asyncio.start_unix_server(connected, path=str(socket_path), limit=MAX_HEADERS_BYTES)
+        server = await asyncio.start_unix_server(accepted, path=str(socket_path), limit=MAX_HEADERS_BYTES)
         socket_path.chmod(0o600)
         try:
             yield socket_path
         finally:
+            closing = True
             server.close()
-            await server.wait_closed()
-            for task in tuple(connections):
+            for peer in tuple(peers):
+                peer.close()
+            pending = tuple(connections)
+            for task in pending:
                 task.cancel()
-            await asyncio.gather(*tuple(connections), return_exceptions=True)
+            await asyncio.gather(*pending, return_exceptions=True)
+            await server.wait_closed()

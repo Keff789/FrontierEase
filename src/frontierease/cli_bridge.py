@@ -13,11 +13,11 @@ import sys
 async def main() -> int:
     socket_path, port, *command = sys.argv[1:]
     connections: set[asyncio.Task[None]] = set()
+    peers: set[asyncio.StreamWriter] = set()
+    closing = False
 
     async def connect(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
-        if task is not None:
-            connections.add(task)
         remote = None
         try:
             remote_reader, remote = await asyncio.open_unix_connection(socket_path)
@@ -40,21 +40,33 @@ async def main() -> int:
             pass
         finally:
             writer.close()
+            peers.discard(writer)
             if remote is not None:
                 remote.close()
             if task is not None:
                 connections.discard(task)
 
-    server = await asyncio.start_server(connect, "127.0.0.1", int(port), limit=65536)
+    def accepted(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if closing:
+            writer.close()
+            return
+        peers.add(writer)
+        connections.add(asyncio.create_task(connect(reader, writer)))
+
+    server = await asyncio.start_server(accepted, "127.0.0.1", int(port), limit=65536)
     try:
         process = await asyncio.create_subprocess_exec(*command)
         return await process.wait()
     finally:
+        closing = True
         server.close()
-        await server.wait_closed()
-        for task in tuple(connections):
+        for peer in tuple(peers):
+            peer.close()
+        pending = tuple(connections)
+        for task in pending:
             task.cancel()
-        await asyncio.gather(*tuple(connections), return_exceptions=True)
+        await asyncio.gather(*pending, return_exceptions=True)
+        await server.wait_closed()
 
 
 if __name__ == "__main__":
