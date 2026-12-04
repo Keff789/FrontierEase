@@ -193,7 +193,7 @@ async def test_stdio_protocol_and_sanitized_error_without_provider(tmp_path):
         env={"HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state")},
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-        assert (await session.initialize()).serverInfo.name == "InferSplice"
+        assert (await session.initialize()).serverInfo.name == "FrontierEase"
         assert {t.name for t in (await session.list_tools()).tools} == {
             "ask",
             "delegate",
@@ -219,7 +219,7 @@ async def test_stdio_protocol_and_sanitized_error_without_provider(tmp_path):
         assert unknown.isError and json.loads(unknown.content[0].text)["error"]["code"] == "unknown_model"
         invalid = await session.call_tool("delegate", {"command": "private-check-123"})
         assert invalid.isError and "private-check" not in invalid.content[0].text
-    db = TelemetryStore(tmp_path / "state/infersplice/telemetry.sqlite3")
+    db = TelemetryStore(tmp_path / "state/frontierease/telemetry.sqlite3")
     assert len(db.list_tasks()) == 1
     assert "private-check" not in repr(db.list_tasks())
 

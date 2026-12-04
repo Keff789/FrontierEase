@@ -83,10 +83,10 @@ jobs:
         run: uv sync --locked --python ${{ matrix.python }}
       - name: Lint, type check and format new integration boundaries
         run: |
-          uv run --locked ruff check src/infersplice tests benchmarks scripts
+          uv run --locked ruff check src/frontierease src/infersplice tests benchmarks scripts
           uv run --locked mypy
           uv run --locked black --check \
-            src/infersplice/acp_runtime.py src/infersplice/cli_text.py src/infersplice/egress.py src/infersplice/jobs.py \
+            src/frontierease/acp_runtime.py src/frontierease/cli_text.py src/frontierease/egress.py src/frontierease/jobs.py \
             tests/test_infersplice_acp.py tests/test_infersplice_acp_options.py tests/test_infersplice_acp_profiles.py \
             tests/test_infersplice_continuation.py tests/test_infersplice_egress.py scripts/test_rutherford.py
       - name: Deterministic product tests and coverage
@@ -98,14 +98,14 @@ jobs:
         run: uv run --locked python scripts/test_rutherford.py
       - name: Build and verify installed MCP
         run: |
-          uv build --no-build-isolation --wheel --out-dir "$RUNNER_TEMP/infersplice-wheel"
-          uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/infersplice-smoke"
-          uv export --locked --no-dev --no-emit-project -o "$RUNNER_TEMP/infersplice-requirements.txt"
-          uv pip install --python "$RUNNER_TEMP/infersplice-smoke/bin/python" --require-hashes -r "$RUNNER_TEMP/infersplice-requirements.txt"
-          uv pip install --python "$RUNNER_TEMP/infersplice-smoke/bin/python" --no-deps "$RUNNER_TEMP"/infersplice-wheel/*.whl
-          candidate_version="$(uv run --locked python -c 'import importlib.metadata as m; print(m.version("infersplice"))')"
+          uv build --no-build-isolation --wheel --out-dir "$RUNNER_TEMP/frontierease-wheel"
+          uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/frontierease-smoke"
+          uv export --locked --no-dev --no-emit-project -o "$RUNNER_TEMP/frontierease-requirements.txt"
+          uv pip install --python "$RUNNER_TEMP/frontierease-smoke/bin/python" --require-hashes -r "$RUNNER_TEMP/frontierease-requirements.txt"
+          uv pip install --python "$RUNNER_TEMP/frontierease-smoke/bin/python" --no-deps "$RUNNER_TEMP"/frontierease-wheel/*.whl
+          candidate_version="$(uv run --locked python -c 'import importlib.metadata as m; print(m.version("frontierease"))')"
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/infersplice-smoke/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py" "$candidate_version"
+          "$RUNNER_TEMP/frontierease-smoke/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py" "$candidate_version"
       - name: Dependency audit
         if: matrix.python == '3.12'
         run: uv run --locked pip-audit --local

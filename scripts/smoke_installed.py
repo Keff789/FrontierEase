@@ -14,21 +14,26 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-import infersplice
+import frontierease
 
 
 async def main() -> None:
     prefix = Path(sys.prefix).resolve()
-    package = Path(infersplice.__file__).resolve()
+    package = Path(frontierease.__file__).resolve()
     assert package.is_relative_to(prefix), f"Package was not imported from the clean environment: {package}"
     from rutherford.acp import session as rutherford_session
 
     assert Path(rutherford_session.__file__).resolve().is_relative_to(prefix)
     assert importlib.util.find_spec("rutherford.server") is None
     assert importlib.util.find_spec("rutherford.__main__") is None
-    entrypoint = prefix / "bin/infersplice"
+    from frontierease.config import AppConfig as CanonicalConfig
+    from infersplice.config import AppConfig as LegacyConfig
+
+    assert LegacyConfig is CanonicalConfig
+    assert (prefix / "bin/infersplice").is_file()
+    entrypoint = prefix / "bin/frontierease"
     assert entrypoint.is_file(), "The installed console entry point is missing"
-    assert importlib.metadata.version("infersplice") == sys.argv[1]
+    assert importlib.metadata.version("frontierease") == sys.argv[1]
     params = StdioServerParameters(
         command=str(entrypoint),
         args=[],
@@ -43,8 +48,8 @@ async def main() -> None:
     async with asyncio.timeout(30):
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             initialized = await session.initialize()
-            assert initialized.serverInfo.name == "InferSplice"
-            assert initialized.serverInfo.version == importlib.metadata.version("infersplice")
+            assert initialized.serverInfo.name == "FrontierEase"
+            assert initialized.serverInfo.version == importlib.metadata.version("frontierease")
             tools = {tool.name for tool in (await session.list_tools()).tools}
             assert tools == {
                 "ask",

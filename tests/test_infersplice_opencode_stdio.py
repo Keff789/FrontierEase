@@ -250,7 +250,7 @@ async def test_opencode_stdio_uses_selected_loopback_model_through_real_sandbox_
     try:
         async with asyncio.timeout(30):
             async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
-                assert (await session.initialize()).serverInfo.name == "InferSplice"
+                assert (await session.initialize()).serverInfo.name == "FrontierEase"
                 assert "delegate" in {tool.name for tool in (await session.list_tools()).tools}
                 models = json.loads((await session.call_tool("list_models", {})).content[0].text)["models"]
                 assert models[0]["id"] == "selected-local-model"

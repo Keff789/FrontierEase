@@ -26,13 +26,13 @@ class TestTelemetry(unittest.TestCase):
 
     def test_default_path_uses_xdg_state_and_falls_back_to_home(self):
         with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.directory)}):
-            self.assertEqual(default_database_path(), self.directory / "infersplice" / "telemetry.sqlite3")
+            self.assertEqual(default_database_path(), self.directory / "frontierease" / "telemetry.sqlite3")
         with (
             patch.dict(os.environ, {"XDG_STATE_HOME": ""}),
             patch("infersplice.telemetry.Path.home", return_value=self.directory),
         ):
             self.assertEqual(
-                default_database_path(), self.directory / ".local" / "state" / "infersplice" / "telemetry.sqlite3"
+                default_database_path(), self.directory / ".local" / "state" / "frontierease" / "telemetry.sqlite3"
             )
 
     def test_parent_relationship_survives_reopening_and_records_depth(self):

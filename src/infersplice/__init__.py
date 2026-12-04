@@ -1,1 +1,1 @@
-"""Local MCP gateway for model consultation and bounded coding-agent delegation."""
+"""Compatibility namespace for installations that used the InferSplice name."""

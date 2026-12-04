@@ -922,6 +922,71 @@ wheels = [
 ]
 
 [[package]]
+name = "frontierease"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "agent-client-protocol" },
+    { name = "httpx" },
+    { name = "jsonschema" },
+    { name = "mcp" },
+    { name = "psutil" },
+    { name = "pydantic" },
+    { name = "python-toon" },
+    { name = "pyyaml" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "black" },
+    { name = "build" },
+    { name = "cryptography" },
+    { name = "fastmcp" },
+    { name = "hatchling" },
+    { name = "mypy" },
+    { name = "pip-audit" },
+    { name = "pytest" },
+    { name = "pytest-asyncio" },
+    { name = "pytest-cov" },
+    { name = "pytest-timeout" },
+    { name = "ruff" },
+    { name = "types-jsonschema" },
+    { name = "types-psutil" },
+    { name = "types-pyyaml" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "agent-client-protocol", specifier = "==0.12.1" },
+    { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "jsonschema", specifier = ">=4.20,<5" },
+    { name = "mcp", specifier = "==1.30.0" },
+    { name = "psutil", specifier = ">=7,<8" },
+    { name = "pydantic", specifier = ">=2.13,<3" },
+    { name = "python-toon", specifier = "==0.2.0" },
+    { name = "pyyaml", specifier = ">=6,<7" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "black" },
+    { name = "build" },
+    { name = "cryptography", specifier = ">=46,<52" },
+    { name = "fastmcp", specifier = "==3.4.10" },
+    { name = "hatchling", specifier = "==1.33.0" },
+    { name = "mypy" },
+    { name = "pip-audit" },
+    { name = "pytest", specifier = ">=8.3,<10" },
+    { name = "pytest-asyncio", specifier = ">=1.4,<2" },
+    { name = "pytest-cov", specifier = ">=6,<8" },
+    { name = "pytest-timeout", specifier = ">=2.3,<3" },
+    { name = "ruff" },
+    { name = "types-jsonschema" },
+    { name = "types-psutil" },
+    { name = "types-pyyaml" },
+]
+
+[[package]]
 name = "griffelib"
 version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1012,71 +1077,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/a6/91/0ef39e4ef4407de276289a3759977ac3a8cc546f59c55d725750eae3f41b/importlib_metadata-10.2.0.tar.gz", hash = "sha256:9413a2029fd9ca5669d27f1386071bbfe3c7ebca0545692ec975088241fe1d79", size = 72457, upload-time = "2026-11-09T19:09:10.915Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/7f/61/0c0fae37eb561d8fddb788cbae0f227051628d70d67498a8a116c1f547d7/importlib_metadata-10.2.0-py3-none-any.whl", hash = "sha256:c7a4bf1c7479601f6b8e437cfc14f4f77028ba62a8f34ae95cd93d9774dfba51", size = 34109, upload-time = "2026-11-09T19:09:09.942Z" },
-]
-
-[[package]]
-name = "infersplice"
-version = "0.1.0rc1"
-source = { editable = "." }
-dependencies = [
-    { name = "agent-client-protocol" },
-    { name = "httpx" },
-    { name = "jsonschema" },
-    { name = "mcp" },
-    { name = "psutil" },
-    { name = "pydantic" },
-    { name = "python-toon" },
-    { name = "pyyaml" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "black" },
-    { name = "build" },
-    { name = "cryptography" },
-    { name = "fastmcp" },
-    { name = "hatchling" },
-    { name = "mypy" },
-    { name = "pip-audit" },
-    { name = "pytest" },
-    { name = "pytest-asyncio" },
-    { name = "pytest-cov" },
-    { name = "pytest-timeout" },
-    { name = "ruff" },
-    { name = "types-jsonschema" },
-    { name = "types-psutil" },
-    { name = "types-pyyaml" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "agent-client-protocol", specifier = "==0.12.1" },
-    { name = "httpx", specifier = ">=0.28,<1" },
-    { name = "jsonschema", specifier = ">=4.20,<5" },
-    { name = "mcp", specifier = "==1.30.0" },
-    { name = "psutil", specifier = ">=7,<8" },
-    { name = "pydantic", specifier = ">=2.13,<3" },
-    { name = "python-toon", specifier = "==0.2.0" },
-    { name = "pyyaml", specifier = ">=6,<7" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "black" },
-    { name = "build" },
-    { name = "cryptography", specifier = ">=46,<52" },
-    { name = "fastmcp", specifier = "==3.4.10" },
-    { name = "hatchling", specifier = "==1.33.0" },
-    { name = "mypy" },
-    { name = "pip-audit" },
-    { name = "pytest", specifier = ">=8.3,<10" },
-    { name = "pytest-asyncio", specifier = ">=1.4,<2" },
-    { name = "pytest-cov", specifier = ">=6,<8" },
-    { name = "pytest-timeout", specifier = ">=2.3,<3" },
-    { name = "ruff" },
-    { name = "types-jsonschema" },
-    { name = "types-psutil" },
-    { name = "types-pyyaml" },
 ]
 
 [[package]]

@@ -143,7 +143,7 @@ def test_console_configuration_failure_prints_only_public_error(monkeypatch, cap
         entrypoint.main()
     assert failure.value.code == 2
     output = capsys.readouterr()
-    assert output.out == "" and output.err == "InferSplice: invalid_config\n"
+    assert output.out == "" and output.err == "FrontierEase: invalid_config\n"
 
 
 def test_console_uses_empty_configuration_and_treats_interrupt_as_clean_shutdown(monkeypatch):

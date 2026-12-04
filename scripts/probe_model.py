@@ -14,9 +14,9 @@ from typing import Any, NoReturn
 
 import httpx
 
-from infersplice.config import ResolvedEndpoint, load_config, resolve_endpoint, resolve_model_name
-from infersplice.errors import BackendError
-from infersplice.tls import endpoint_ssl_context
+from frontierease.config import ResolvedEndpoint, load_config, resolve_endpoint, resolve_model_name
+from frontierease.errors import BackendError
+from frontierease.tls import endpoint_ssl_context
 
 CASES = ("text", "streaming", "reasoning", "tools")
 MAX_RESPONSE_BYTES = 262_144

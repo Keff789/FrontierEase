@@ -16,10 +16,10 @@ from typing import Any, NoReturn
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from infersplice.cli import SAFE_PATH, validate_workspace
-from infersplice.config import AppConfig, load_config, resolve_endpoint, resolve_model_name
-from infersplice.errors import BackendError
-from infersplice.tls import endpoint_ssl_context
+from frontierease.cli import SAFE_PATH, validate_workspace
+from frontierease.config import AppConfig, load_config, resolve_endpoint, resolve_model_name
+from frontierease.errors import BackendError
+from frontierease.tls import endpoint_ssl_context
 
 _MARKER = "INFERSPLICE_LOCAL_SMOKE_OK"
 _PROMPT = f"Reply with exactly {_MARKER}. Do not use tools or change files."
@@ -168,7 +168,7 @@ async def run_smoke(
         }
         params = StdioServerParameters(
             command=sys.executable,
-            args=["-I", "-m", "infersplice", "--config", str(config_path)],
+            args=["-I", "-m", "frontierease", "--config", str(config_path)],
             env=env,
             cwd=runtime,
         )

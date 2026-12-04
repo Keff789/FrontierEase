@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the small InferSplice suite through its actual MCP stdio server."""
+"""Run the small FrontierEase suite through its actual MCP stdio server."""
 
 from __future__ import annotations
 
@@ -154,7 +154,7 @@ class MCPClient:
         if state_directory:
             environment["XDG_STATE_HOME"] = str(state_directory)
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "infersplice", "--config", str(config)],
+            [sys.executable, "-m", "frontierease", "--config", str(config)],
             cwd=ROOT,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -530,8 +530,8 @@ def measure_direct_vs_mcp(client, config_path, *, pairs=5, seed=0):
     # Resolve the source checkout explicitly when this script is invoked by filename.
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from infersplice.api import ask
-    from infersplice.config import load_config
+    from frontierease.api import ask
+    from frontierease.config import load_config
 
     configuration = load_config(config_path)
     with asyncio.Runner() as runner:

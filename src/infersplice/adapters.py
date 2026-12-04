@@ -1,31 +1,8 @@
-"""Routing contracts of the built-in adapters.
+"""Compatibility import for :mod:`frontierease.adapters`."""
 
-The service enforces permissions and limits from these contracts. Provider
-wire formats, process supervision and sandbox implementation live in their
-respective adapters.
-"""
+from importlib import import_module as _import_module
+import sys as _sys
 
-from dataclasses import dataclass
-from types import MappingProxyType
-from typing import Literal
+_module = _import_module("frontierease.adapters")
 
-AgentBackend = Literal["codex", "opencode", "acp"]
-ProviderProtocol = Literal["openai-compatible", "cli"]
-
-
-@dataclass(frozen=True)
-class AgentRoute:
-    uses_model_endpoint: bool
-    external_only: bool = False
-
-
-AGENT_ROUTES = MappingProxyType(
-    {
-        "codex": AgentRoute(uses_model_endpoint=False, external_only=True),
-        "opencode": AgentRoute(uses_model_endpoint=True),
-        "acp": AgentRoute(uses_model_endpoint=False),
-    }
-)
-
-# CLI-owned inference does not expose a directly routed API endpoint.
-API_PROTOCOLS = frozenset({"openai-compatible"})
+_sys.modules[__name__] = _module

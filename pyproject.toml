@@ -3,8 +3,8 @@ requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "infersplice"
-version = "0.1.0rc1"
+name = "frontierease"
+version = "0.1.0"
 description = "Local model consultation and isolated ACP coding delegation over MCP"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,13 +21,14 @@ dependencies = [
 ]
 
 [project.scripts]
-infersplice = "infersplice.__main__:main"
+frontierease = "frontierease.__main__:main"
+infersplice = "frontierease.__main__:main"
 
 [dependency-groups]
 dev = ["hatchling==1.33.0", "fastmcp==3.4.10", "pytest>=8.3,<10", "pytest-asyncio>=1.4,<2", "pytest-cov>=6,<8", "pytest-timeout>=2.3,<3", "cryptography>=46,<52", "ruff", "black", "mypy", "types-PyYAML", "types-jsonschema", "types-psutil", "pip-audit", "build"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/infersplice", "src/rutherford"]
+packages = ["src/frontierease", "src/infersplice", "src/rutherford"]
 artifacts = ["src/rutherford/roles/*.md"]
 exclude = ["/src/rutherford/server.py", "/src/rutherford/__main__.py"]
 
@@ -48,7 +49,7 @@ target-version = "py311"
 select = ["E4", "E7", "E9", "F"]
 
 [tool.coverage.run]
-source = ["infersplice"]
+source = ["frontierease"]
 branch = true
 patch = ["subprocess"]
 

@@ -1,33 +1,11 @@
-"""Start the local MCP server. Configuration belongs to the operator."""
+"""Compatibility entry point for the former InferSplice command."""
 
-import argparse
-import asyncio
-import logging
-import os
-from pathlib import Path
+from importlib import import_module as _import_module
+import sys as _sys
 
-from .config import AppConfig, load_config
-from .errors import BackendError
-from .mcp_server import serve
-from .service import Service
-from .telemetry import TelemetryStore
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="InferSplice local stdio MCP server")
-    parser.add_argument("--config", type=Path, default=os.environ.get("INFERSPLICE_CONFIG"))
-    args = parser.parse_args()
-    if os.getuid() == 0:
-        parser.exit(2, "InferSplice requires an unprivileged user.\n")
-    logging.basicConfig(level=logging.WARNING)
-    try:
-        config = load_config(args.config) if args.config else AppConfig()
-        asyncio.run(serve(Service(config, TelemetryStore())))
-    except BackendError as exc:
-        parser.exit(2, f"InferSplice: {exc.code}\n")
-    except KeyboardInterrupt:
-        pass
-
+_module = _import_module("frontierease.__main__")
 
 if __name__ == "__main__":
-    main()
+    _module.main()
+else:
+    _sys.modules[__name__] = _module
