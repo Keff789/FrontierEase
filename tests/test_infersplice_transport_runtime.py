@@ -118,10 +118,12 @@ async def test_stdio_transport_context_closes_when_server_run_fails(monkeypatch)
     )
     monkeypatch.setattr(mcp_server, "stdio_server", transport)
     monkeypatch.setattr(mcp_server, "make_server", lambda service, **kwargs: server)
+    service = service_stub()
+    service.close = lambda: events.append("service_closed")
     with pytest.raises(RuntimeError, match="transport failure"):
-        await mcp_server.serve(service_stub())
+        await mcp_server.serve(service)
     server.run.assert_awaited_once_with(reader, writer, {"synthetic": True})
-    assert events == ["open", "closed"]
+    assert events == ["open", "closed", "service_closed"]
 
 
 def test_console_rejects_root_before_opening_configuration_or_state(monkeypatch, capsys):

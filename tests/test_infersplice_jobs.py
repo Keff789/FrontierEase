@@ -444,17 +444,21 @@ async def test_stdio_disconnect_cleans_background_work_even_during_repeated_serv
     server = SimpleNamespace(run=run, create_initialization_options=lambda: {})
     monkeypatch.setattr(mcp_server, "stdio_server", transport)
     monkeypatch.setattr(mcp_server, "make_server", lambda *args, **kwargs: server)
-    task = asyncio.create_task(mcp_server.serve(_service(execute)))
+    service = _service(execute)
+    service_closed = asyncio.Event()
+    service.close = service_closed.set
+    task = asyncio.create_task(mcp_server.serve(service))
     await started.wait()
     task.cancel()
     await cleaning.wait()
     task.cancel()
     await asyncio.sleep(0)
-    assert not task.done()
+    assert not task.done() and not service_closed.is_set()
     release_cleanup.set()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert (await jobs.store.list())[0].task.done()
+    assert service_closed.is_set()
 
 
 async def test_job_store_does_not_evict_a_cancelled_job_while_it_cleans_up():

@@ -24,6 +24,7 @@ from .cli_text import final_text
 from .errors import BackendError, CLIFailureSource
 from .relay import endpoint_relay as _endpoint_relay
 from .telemetry import TaskMetrics, TaskMetricsValues
+from .worker_cleanup import current_cleanup
 
 if TYPE_CHECKING:
     from .config import AgentConfig, ModelConfig, ResolvedEndpoint
@@ -115,6 +116,9 @@ async def _run_process(
     """Run argv directly with bounded pipes, a deadline, and group cleanup."""
     if os.name != "posix" or not math.isfinite(timeout) or timeout <= 0:
         raise BackendError("backend_unavailable")
+    tracking = current_cleanup()
+    if tracking is not None:
+        tracking.started()
     try:
         process = await asyncio.create_subprocess_exec(
             *argv,
@@ -127,6 +131,8 @@ async def _run_process(
             limit=65536,
         )
     except (OSError, ValueError):
+        if tracking is not None:
+            tracking.finished()
         raise BackendError("backend_unavailable") from None
 
     stdin_stream, stdout_stream, stderr_stream = process.stdin, process.stdout, process.stderr
@@ -204,6 +210,8 @@ async def _run_process(
             except asyncio.CancelledError:
                 cancelled = True
         cleanup_task.result()
+        if tracking is not None and process.returncode is not None:
+            tracking.finished()
         if cancelled:
             raise asyncio.CancelledError
 

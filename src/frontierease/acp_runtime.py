@@ -24,6 +24,7 @@ from rutherford.domain.error_codes import ErrorCode
 from .diagnostics import record_timeout
 from .errors import BackendError
 from .egress import scoped_proxy
+from .worker_cleanup import current_cleanup
 
 if TYPE_CHECKING:
     from .cli import AgentResult
@@ -212,6 +213,9 @@ async def run_local_acp(
                 max_journal_bytes=MAX_OUTPUT_BYTES,
                 resume_session_id=resume_session_id,
             )
+            tracking = current_cleanup()
+            if tracking is not None:
+                tracking.started()
             try:
                 async with asyncio.timeout(timeout):
                     code, _, _ = await _run_process(
@@ -252,6 +256,8 @@ async def run_local_acp(
                     except asyncio.CancelledError:
                         cancelled = True
                 cleanup.result()
+                if tracking is not None:
+                    tracking.finished()
                 if cancelled:
                     raise asyncio.CancelledError
             if not result.ok:

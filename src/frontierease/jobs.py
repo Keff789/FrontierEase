@@ -42,6 +42,7 @@ class JobManager:
         wait_timeout_seconds: float = 600.0,
         cleanup_timeout_seconds: float = 10.0,
         queue_timeout_seconds: float = 600.0,
+        use_shared_scheduler: bool = False,
         max_parallel: int = 100,
     ) -> None:
         self.store = store if store is not None else JobStore()
@@ -49,6 +50,7 @@ class JobManager:
         self._wait_timeout = wait_timeout_seconds
         self._cleanup_timeout = cleanup_timeout_seconds
         self._queue_timeout = queue_timeout_seconds
+        self._use_shared_scheduler = use_shared_scheduler
         self._slots = asyncio.Semaphore(max_parallel)
         # Idempotency metadata only: lifecycle and results remain in Rutherford.
         self._requests: dict[str, tuple[str, str]] = {}
@@ -62,6 +64,7 @@ class JobManager:
             service.execute,
             max_parallel=config.max_parallel,
             queue_timeout_seconds=config.job_queue_timeout_seconds,
+            use_shared_scheduler=config.shared_scheduling is not None,
             wait_timeout_seconds=config.job_wait_timeout_seconds,
             cleanup_timeout_seconds=config.job_cleanup_timeout_seconds,
         )
@@ -107,6 +110,8 @@ class JobManager:
             return {"ok": True, "job_id": job_id, "status": "pending", "deduplicated": False}
 
     async def _execute_queued(self, arguments: OperationArguments) -> dict[str, Any]:
+        if self._use_shared_scheduler:
+            return await self._execute("delegate", arguments)
         started = time.monotonic()
         try:
             async with asyncio.timeout(self._queue_timeout):

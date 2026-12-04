@@ -329,7 +329,36 @@ class AgentConfig(_CapableRecord):
         return self
 
 
+class SharedSchedulingConfig(_Record):
+    state_directory: Path
+    group_limits: dict[str, int] = Field(default_factory=dict, max_length=128)
+    agents: dict[str, list[str]] = Field(default_factory=dict)
+    endpoints: dict[str, list[str]] = Field(default_factory=dict)
+    providers: dict[str, list[str]] = Field(default_factory=dict)
+
+    @field_validator("state_directory", mode="before")
+    @classmethod
+    def absolute_state_directory(cls, value: Any) -> Path:
+        if not isinstance(value, (str, Path)) or not Path(value).is_absolute():
+            raise ValueError("Scheduling requires an absolute private state directory")
+        return Path(value)
+
+    @model_validator(mode="after")
+    def valid_groups(self) -> SharedSchedulingConfig:
+        for name, capacity in self.group_limits.items():
+            _identifier(name)
+            if not 1 <= capacity <= 64:
+                raise ValueError("Invalid scheduling group capacity")
+        for routes in (self.agents, self.endpoints, self.providers):
+            for name, groups in routes.items():
+                _identifier(name)
+                if len(groups) != len(set(groups)) or any(group not in self.group_limits for group in groups):
+                    raise ValueError("Invalid scheduling group assignment")
+        return self
+
+
 class AppConfig(_Record):
+    shared_scheduling: SharedSchedulingConfig | None = None
     timeout_profile: Literal["legacy", "development"] = "legacy"
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     endpoints: dict[str, EndpointConfig] = Field(default_factory=dict)
@@ -348,7 +377,10 @@ class AppConfig(_Record):
     @classmethod
     def apply_timeout_profile(cls, value: Any) -> Any:
         """Apply an explicit development profile without replacing operator overrides."""
-        if not isinstance(value, dict) or value.get("timeout_profile") != "development":
+        if not isinstance(value, dict):
+            return value
+        profile = value.get("timeout_profile", "development" if value.get("shared_scheduling") else "legacy")
+        if profile != "development":
             return value
 
         def defaults(record: Any, limits: dict[str, float]) -> Any:
@@ -356,7 +388,7 @@ class AppConfig(_Record):
                 record = record.model_dump(exclude_unset=True)
             return {**limits, **record} if isinstance(record, dict) else record
 
-        result = {"timeout_seconds": 600.0, **value}
+        result = {"timeout_profile": profile, "timeout_seconds": 600.0, **value}
         endpoints = result.get("endpoints")
         if isinstance(endpoints, dict):
             result["endpoints"] = {
@@ -395,6 +427,18 @@ class AppConfig(_Record):
 
     @model_validator(mode="after")
     def valid_routes(self) -> AppConfig:
+        if self.shared_scheduling is not None:
+            shared = self.shared_scheduling
+            for routes, registry_ids in (
+                (shared.agents, self.agents.keys()),
+                (shared.endpoints, self.endpoints.keys()),
+                (shared.providers, self.providers.keys()),
+            ):
+                if not routes.keys() <= registry_ids:
+                    raise ValueError("Unknown scheduled route")
+            state = shared.state_directory.resolve()
+            if any(state.is_relative_to(workspace.resolve()) for workspace in self.workspaces):
+                raise ValueError("Keep scheduling state outside approved workspaces")
         for registry in (self.providers, self.endpoints, self.models, self.agents):
             for key in registry:
                 _identifier(key)

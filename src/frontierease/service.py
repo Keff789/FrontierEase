@@ -9,9 +9,10 @@ import secrets
 import shutil
 import time
 from collections import Counter, OrderedDict
-from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Required, TypedDict
 
@@ -42,7 +43,9 @@ from .feedback import (
     IssueComponent,
     IssueState,
 )
+from .scheduler import SharedScheduler
 from .telemetry import TaskMetrics, TelemetryStore
+from .worker_cleanup import watch_workers
 
 
 class OperationArguments(TypedDict, total=False):
@@ -88,9 +91,15 @@ _SESSION_TTL_SECONDS = 3600.0
 _SESSION_HANDLE = re.compile(r"[0-9a-f]{48}")
 
 
+_queue_observations: ContextVar[list[float] | None] = ContextVar("queue_observations", default=None)
+
+
 class Service:
     def __init__(self, config: AppConfig, telemetry: TelemetryStore) -> None:
         self.config = config
+        self._scheduler = (
+            SharedScheduler(config.shared_scheduling.state_directory) if config.shared_scheduling else None
+        )
         self.telemetry = telemetry
         self._owner_id = secrets.token_hex(32)
         self._active: Counter[str | tuple[str, str]] = Counter()
@@ -239,9 +248,15 @@ class Service:
             "backend_probe": "configuration_only",
         }
 
+    def close(self) -> None:
+        if self._scheduler is not None:
+            self._scheduler.close()
+
     async def probe_endpoint(self, endpoint_id: str, *, allow_external: bool = False) -> dict[str, Any]:
         """Run explicit model discovery under the same execution and egress limits as inference."""
-        if os.environ.get("INFERSPLICE_DELEGATION_DEPTH", "0") != "0":
+        if any(
+            os.environ.get(key, "0") != "0" for key in ("FRONTIEREASE_DELEGATION_DEPTH", "INFERSPLICE_DELEGATION_DEPTH")
+        ):
             raise BackendError("recursive_delegation")
         endpoint = self.config.endpoints.get(endpoint_id)
         if endpoint is None:
@@ -250,7 +265,7 @@ class Service:
             raise BackendError("endpoint_disabled")
         if endpoint.locality != "local" and not allow_external:
             raise BackendError("external_denied")
-        with self._slot({("endpoint", endpoint_id): endpoint.max_parallel}):
+        async with self._admit({("endpoint", endpoint_id): endpoint.max_parallel}, provider=endpoint.provider):
             return await probe_endpoint(self.config, endpoint_id, allow_external=allow_external)
 
     @contextmanager
@@ -276,12 +291,64 @@ class Service:
             if workspace is not None:
                 self._workspaces.remove((workspace, write))
 
+    @asynccontextmanager
+    async def _admit(
+        self,
+        limits: dict[str | tuple[str, str], int],
+        workspace: Path | None = None,
+        write: bool = False,
+        *,
+        provider: str,
+    ) -> AsyncIterator[None]:
+        shared, scheduler = self.config.shared_scheduling, self._scheduler
+        if shared is None or scheduler is None:
+            with self._slot(limits, workspace, write):
+                yield
+            return
+        resources = {":".join(key) if isinstance(key, tuple) else key: limit for key, limit in limits.items()}
+        groups = set(shared.providers.get(provider, ()))
+        for key in limits:
+            if isinstance(key, tuple):
+                kind, identifier = key
+                groups.update((shared.agents if kind == "agent" else shared.endpoints).get(identifier, ()))
+        if workspace is not None:
+            for key in limits:
+                if isinstance(key, tuple) and key[0] == "agent":
+                    profile = self.config.agents[key[1]].acp_profile
+                    if profile is not None:
+                        identity = hashlib.sha256(os.fsencode(Path(profile.home).resolve())).hexdigest()
+                        resources[f"profile:{identity}"] = 1
+        resources.update({f"group:{name}": shared.group_limits[name] for name in groups})
+        started = time.monotonic()
+        try:
+            grant = await scheduler.acquire(
+                resources, workspace=workspace, write=write, queue_timeout_seconds=self.config.job_queue_timeout_seconds
+            )
+        finally:
+            observations = _queue_observations.get()
+            if observations is not None:
+                observations.append((time.monotonic() - started) * 1000)
+        self._active["total"] += 1
+        with watch_workers() as cleanup:
+            try:
+                yield
+            finally:
+                self._active["total"] -= 1
+                if cleanup.pending:
+                    grant.quarantine()
+                else:
+                    grant.release(cleanup_confirmed=True)
+
     async def execute(self, operation: str, arguments: OperationArguments) -> dict[str, Any]:
         """Record attempts, including denied requests, without persisting user-supplied payloads."""
         if operation not in {"ask", "delegate"}:
             raise BackendError("unknown_operation")
-        with capture_timeouts() as diagnostics:
-            return await self._execute(operation, arguments, diagnostics)
+        token = _queue_observations.set([] if self._scheduler is not None else None)
+        try:
+            with capture_timeouts() as diagnostics:
+                return await self._execute(operation, arguments, diagnostics)
+        finally:
+            _queue_observations.reset(token)
 
     async def _execute(
         self, operation: str, arguments: OperationArguments, diagnostics: TimeoutCapture
@@ -329,7 +396,7 @@ class Service:
                 if endpoint.locality != "local" and not args.get("allow_external", False):
                     raise BackendError("external_denied")
                 self._check_capabilities(args, operation, model, capability_match)
-                with self._slot({("endpoint", model.endpoint): endpoint.max_parallel}):
+                async with self._admit({("endpoint", model.endpoint): endpoint.max_parallel}, provider=model.provider):
                     streaming = {"stream": True} if args.get("stream", False) else {}
                     ask_result = await api.ask(
                         self.config,
@@ -374,6 +441,7 @@ class Service:
                 "inactivity_timeout",
                 "initialization_timeout",
                 "task_timeout",
+                "queue_timeout",
             }:
                 status = "timed_out"
             response = {"ok": False, "error": {"code": error}}
@@ -383,6 +451,9 @@ class Service:
             error = "internal_error"
             response = {"ok": False, "error": {"code": error}}
         finally:
+            observations = _queue_observations.get()
+            if observations:
+                metrics = replace(metrics or TaskMetrics(), queue_ms=sum(observations))
             final = self.telemetry.finish_task(
                 record.task_id,
                 status=status,
@@ -437,7 +508,7 @@ class Service:
             endpoint = resolve_endpoint(self.config, args["model"], allow_external=allow_external)
             timeout = min(timeout, endpoint.timeout_seconds)
         self._check_capabilities(args, "delegate", model, capability_match, agent)
-        with self._slot(limits, workspace, write):
+        async with self._admit(limits, workspace, write, provider=model.provider):
             resume_session_id = self._claim_session(args, agent, model)
             started = time.perf_counter()
             try:

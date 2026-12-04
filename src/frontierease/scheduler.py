@@ -89,6 +89,10 @@ class Reservation:
             raise BackendError("scheduler_cleanup_required")
         self._scheduler._release(self)
 
+    def quarantine(self) -> None:
+        """Keep the grant unavailable when the worker cannot confirm teardown."""
+        self._scheduler._quarantine(self)
+
 
 def _process_identity(pid: int) -> str | None:
     """Boot identity plus /proc start ticks protects against stale PID reuse."""
@@ -499,6 +503,20 @@ class SharedScheduler:
         self._handed_out.discard(reservation.ticket_id)
         self._notify(addresses)
 
+    def _quarantine(self, reservation: Reservation) -> None:
+        self._assert_open()
+        with self._transaction() as db:
+            result = db.execute(
+                "UPDATE tickets SET state = 'quarantined' WHERE ticket_id = ? AND generation = ? AND owner_id = ?",
+                (reservation.ticket_id, reservation.generation, self.owner_id),
+            )
+            if result.rowcount != 1:
+                raise BackendError("scheduler_reservation_owner_mismatch")
+            self._dispatch(db)
+            addresses = self._addresses(db)
+        self._handed_out.discard(reservation.ticket_id)
+        self._notify(addresses)
+
     def diagnostics(self) -> dict[str, Any]:
         """Sanitized local operator counters; no job result or payload access."""
         self._assert_open()
@@ -539,7 +557,9 @@ class SharedScheduler:
         if self._closed:
             return
         with self._transaction() as db:
-            for row in db.execute("SELECT ticket_id FROM tickets WHERE owner_id = ?", (self.owner_id,)).fetchall():
+            for row in db.execute(
+                "SELECT ticket_id FROM tickets WHERE owner_id = ? AND state != 'quarantined'", (self.owner_id,)
+            ).fetchall():
                 if row["ticket_id"] in self._handed_out:
                     db.execute("UPDATE tickets SET state = 'quarantined' WHERE ticket_id = ?", (row["ticket_id"],))
                 else:

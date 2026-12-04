@@ -4,11 +4,9 @@ Proposed product milestones; no delivery promises. Track actionable tasks in iss
 
 ## Current priority: a reliable foundation
 
-Complete v0.1 and the minimum v0.2 integration before expanding scope. Preserve the existing working prototype, resolve upstream licensing and public-history review, consolidate the implementation, verify hosted CI and establish reproducible native installation. Prioritize reliable explicit delegation, real backend compatibility, timeout/cancellation handling and minimal diagnostics over new orchestration features.
+FrontierEase v0.1.0 established the native Linux MCP foundation with reproducible installation and a reviewed Rutherford import. The next development baseline extends the same local server to [Claude Code](claude.md), strengthens caller ownership and adds opt-in [cross-process scheduling](shared-scheduling.md).
 
-The primary product use case is to reduce premium-agent workload by delegating suitable work to existing lower-cost subscriptions and open-weight models via official interfaces. Rutherford is the selected primary upstream for future agent connectivity, using ACP and its official SDK. PAL and OpenClink remain conceptual references, not sources of license-uncertain code. Preserve direct inference as a separate path. Finish and review the current stabilization iteration before implementing the migration or choosing its exact integration approach; do not interrupt it.
-
-Usage accounting, provider quotas, pricing, automated routing and the optional routing LLM are future design requirements, not additional acceptance gates for the current prototype. Capture already available metadata through stable extension points, but do not implement a billing service, autonomous planner, web UI or large provider catalog now.
+Finish the v0.2 integration with explicit delegation, endpoint-level diagnostics and independent verification of agent results. The self-hosted DeepSeek template stays disabled until the operator supplies the actual base URL, served model and transport settings. Investigate the observed OpenCode terminal-stream stalls using comparable direct and mediated runs. Keep billing, intelligent routing and the management interface outside this iteration.
 
 | Milestone | Outcome | Acceptance gate |
 | --- | --- | --- |

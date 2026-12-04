@@ -88,7 +88,7 @@ TOOLS = [
     ),
     _tool(
         "delegate_blocking",
-        "Submit and block for a compact job result. Reuse request_id after disconnect; a caller-wait timeout leaves the job running.",
+        "Submit and block for a compact job result. Reuse request_id on the same connection; a caller-wait timeout leaves the job running.",
         {**DELEGATE_PROPERTIES, "request_id": IDENTIFIER, "wait_timeout_seconds": WAIT_TIMEOUT},
         ("agent", "workspace", "prompt"),
     ),
@@ -229,6 +229,9 @@ async def serve(service: Service) -> None:
                 await asyncio.shield(cleanup)
             except asyncio.CancelledError:
                 cancelled = True
-        cleanup.result()
+        try:
+            cleanup.result()
+        finally:
+            service.close()
         if cancelled:
             raise asyncio.CancelledError
