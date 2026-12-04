@@ -68,7 +68,8 @@ async def endpoint_relay(
     async def write(writer: asyncio.StreamWriter, body: bytes) -> None:
         writer.write(body)
         try:
-            await asyncio.wait_for(writer.drain(), idle_limit)
+            async with asyncio.timeout(idle_limit):
+                await writer.drain()
         except asyncio.TimeoutError:
             _record_timeout("inactivity", idle_limit)
             raise
@@ -86,7 +87,8 @@ async def endpoint_relay(
             try:
                 async with limit:
                     try:
-                        header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), idle_limit)
+                        async with asyncio.timeout(idle_limit):
+                            header = await reader.readuntil(b"\r\n\r\n")
                     except asyncio.TimeoutError:
                         _record_timeout("inactivity", idle_limit)
                         raise
@@ -134,7 +136,8 @@ async def endpoint_relay(
                         remaining = length
                         while remaining:
                             try:
-                                block = await asyncio.wait_for(reader.read(min(65536, remaining)), idle_limit)
+                                async with asyncio.timeout(idle_limit):
+                                    block = await reader.read(min(65536, remaining))
                             except asyncio.TimeoutError:
                                 _record_timeout("inactivity", idle_limit)
                                 raise
@@ -180,11 +183,8 @@ async def endpoint_relay(
                             chunks = response.aiter_raw()
                             while True:
                                 try:
-                                    chunk = (
-                                        await asyncio.wait_for(chunks.__anext__(), idle_limit)
-                                        if idle_limit < read_limit
-                                        else await chunks.__anext__()
-                                    )
+                                    async with asyncio.timeout(idle_limit if idle_limit < read_limit else None):
+                                        chunk = await anext(chunks)
                                 except StopAsyncIteration:
                                     break
                                 except asyncio.TimeoutError:

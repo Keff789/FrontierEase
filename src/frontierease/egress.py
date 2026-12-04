@@ -249,7 +249,8 @@ async def scoped_proxy(
                     if remaining <= 0:
                         raise TimeoutError("Egress tunnel made no progress")
                     activity.clear()
-                    await asyncio.wait_for(activity.wait(), remaining)
+                    async with asyncio.timeout(remaining):
+                        await activity.wait()
 
             transfers = [
                 asyncio.create_task(copy(reader, upstream)),
