@@ -36,4 +36,5 @@ agents:
     locality: local
     enabled: false
     models: [deepseek-flash]
+    # opencode_session_continuation: true  # Opt in to private local conversation state.
     max_parallel: 1
