@@ -74,3 +74,9 @@ finally:
 ```
 
 All participating processes must use the shared directory for its limits to apply. This is logical isolation for a single local user. A user with direct access to the operating system account and its files remains within the trusted boundary.
+
+## Output and reasoning budgets for self-hosted workers
+
+Reasoning tokens usually count against the completion limit of an OpenAI-compatible server, so a high default reasoning level can exhaust `max_output_tokens` before a large tool call (for example a whole-file write) is complete. OpenCode then ends the step with `finish_reason=length`; FrontierEase reports this as `output_limit`. Set `reasoning_effort` on the model entry to a value the endpoint actually supports (verify with a direct request; unsupported parameters such as a generic `thinking` object may be ignored silently) and set `max_output_tokens` large enough for the expected file sizes. Use a separate agent entry for a higher-effort profile of the same endpoint; agents that share an endpoint share its `max_parallel` limit.
+
+Each endpoint admits `max_parallel` active jobs across all local processes. Additional jobs wait in the shared queue until `job_queue_timeout_seconds` expires, which is independent of the execution deadline. Choose the queue deadline from the expected number and duration of queued jobs.
