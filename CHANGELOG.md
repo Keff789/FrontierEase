@@ -4,7 +4,9 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
-- Add opt-in native OpenCode continuation using scoped single-use handles and private per-session data.
+## [0.2.0] - 2026-12-04
+
+- Add opt-in native OpenCode continuation using scoped single-use handles and private per-session data. Preserve cancellation during native execution and direct model requests.
 - Scan release archives, requirements, checksums and source markers for credential and machine-specific information before publication.
 - Keep spare shared-resource capacity available when a different lease is quarantined. Preserve cancellation when a queued request is granted concurrently.
 - Add opt-in shared scheduling and write-conflict protection across local MCP server processes. Keep queue deadlines separate from execution and quarantine unconfirmed worker teardown.
