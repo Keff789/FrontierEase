@@ -39,3 +39,15 @@ Real provider/CLI integrations and expensive coding benchmarks are separate opt-
 Once checks are working, maintainer should configure a main branch ruleset requiring PRs and stable required check names. Do not require nonexistent checks or bypass CI. Use reviewed tags, build artifacts and release notes; package publishing is a separate approved job. No publishing token or deployment configured during bootstrap.
 
 Local check commands must match CI and be documented after upstream tooling is chosen.
+
+## Release artifact privacy
+
+Run the release artifact check on the wheel, source archive, exported requirements, source commit and checksum file before creating a release. Export requirements with `--no-header` so the result omits the local build command and any expanded output path. `SOURCE-COMMIT` should contain the exact revision used for the build.
+
+```sh
+python scripts/check_release_artifacts.py "$release_dir/"*.whl "$release_dir/"*.tar.gz \
+  "$release_dir/requirements.lock.txt" "$release_dir/SOURCE-COMMIT" "$release_dir/SHA256SUMS"
+(cd "$release_dir" && sha256sum --check SHA256SUMS)
+```
+
+A maintainer can add `--canary-file` with a private newline-separated list of environment-specific values during local review. Keep that file outside Git and the build output. The scanner reports finding categories and artifact positions without printing matched values. Download the staged release assets and repeat checksum verification before publication.
