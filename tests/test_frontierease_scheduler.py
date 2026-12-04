@@ -78,6 +78,90 @@ async def test_queue_deadline_and_capacity_mismatch_preserve_existing_lease(tmp_
         peer.close()
 
 
+@pytest.mark.parametrize("temporary_resources", [{"busy": 1}, {"pool": 2}])
+async def test_partial_quarantine_preserves_waiting_capacity_and_fifo(tmp_path, temporary_resources):
+    owner, peer = SharedScheduler(tmp_path / "state"), SharedScheduler(tmp_path / "state")
+    pending = []
+    try:
+        uncertain = await owner.acquire({"pool": 2})
+        uncertain.quarantine()
+        held = await owner.acquire(temporary_resources)
+        older = await enqueue(peer, {"pool": 2, **temporary_resources})
+        younger = await enqueue(owner, {"pool": 2})
+        pending.extend((older, younger))
+        assert not older.done() and not younger.done()
+        held.release(cleanup_confirmed=True)
+        winner = await asyncio.wait_for(older, 1)
+        assert not younger.done()
+        winner.release(cleanup_confirmed=True)
+        (await asyncio.wait_for(younger, 1)).release(cleanup_confirmed=True)
+        assert owner.diagnostics() == {"queued": 0, "running": 0, "quarantined": 1}
+        owner.clear_quarantine(uncertain.ticket_id, cleanup_confirmed=True)
+    finally:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        owner.close()
+        peer.close()
+
+
+async def test_quarantine_that_consumes_all_capacity_still_fails_closed(tmp_path):
+    owner, peer = SharedScheduler(tmp_path / "state"), SharedScheduler(tmp_path / "state")
+    try:
+        for _ in range(2):
+            (await owner.acquire({"pool": 2})).quarantine()
+        with pytest.raises(BackendError, match="scheduler_quarantined"):
+            await peer.acquire({"pool": 2})
+        (await peer.acquire({"separate": 1})).release(cleanup_confirmed=True)
+        assert owner.diagnostics() == {"queued": 0, "running": 0, "quarantined": 2}
+    finally:
+        owner.close()
+        peer.close()
+
+
+async def test_quarantined_workspace_still_blocks_with_spare_resource_capacity(tmp_path):
+    workspace = tmp_path / "repo"
+    child = workspace / "module"
+    child.mkdir(parents=True)
+    owner, peer = SharedScheduler(tmp_path / "state"), SharedScheduler(tmp_path / "state")
+    try:
+        (await owner.acquire({"pool": 2}, workspace=workspace, write=True)).quarantine()
+        with pytest.raises(BackendError, match="scheduler_quarantined"):
+            await peer.acquire({"pool": 2}, workspace=child)
+        (await peer.acquire({"pool": 2})).release(cleanup_confirmed=True)
+        assert owner.diagnostics() == {"queued": 0, "running": 0, "quarantined": 1}
+    finally:
+        owner.close()
+        peer.close()
+
+
+async def test_cancellation_when_queue_signal_completes_does_not_hand_out_grant(tmp_path, monkeypatch):
+    owner, peer = SharedScheduler(tmp_path / "state"), SharedScheduler(tmp_path / "state")
+    signal = asyncio.get_running_loop().create_future()
+    queued = None
+    try:
+        held = await owner.acquire({"pool": 1})
+        peer._ensure_loop()
+        monkeypatch.setattr(peer._event, "wait", lambda: signal)
+        queued = await enqueue(peer, {"pool": 1})
+        assert not queued.done()
+        held.release(cleanup_confirmed=True)
+        # Finish the signal and cancel its caller in the same loop turn. Python
+        # 3.11 wait_for can swallow cancellation when its wrapped future is done.
+        signal.set_result(True)
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+        assert owner.diagnostics() == {"queued": 0, "running": 0, "quarantined": 0}
+        (await peer.acquire({"pool": 1})).release(cleanup_confirmed=True)
+    finally:
+        if queued is not None:
+            queued.cancel()
+            await asyncio.gather(queued, return_exceptions=True)
+        owner.close()
+        peer.close()
+
+
 async def test_crashed_process_quarantines_only_its_grant(tmp_path):
     state = tmp_path / "state"
     child_code = textwrap.dedent("""

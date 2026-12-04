@@ -451,12 +451,13 @@ class SharedScheduler:
                     if row is not None and row["state"] == "queued":
                         tickets = self._tickets(db)
                         current_ticket = next(ticket for ticket in tickets if ticket.ticket_id == ticket_id)
-                        if any(
-                            other.state == "quarantined"
-                            and (
-                                current_ticket.resources & other.resources or _workspace_conflict(current_ticket, other)
-                            )
-                            for other in tickets
+                        quarantined = [ticket for ticket in tickets if ticket.state == "quarantined"]
+                        quarantined_use = Counter(key for ticket in quarantined for key in ticket.resources)
+                        # A partial quarantine leaves usable capacity. Preserve the
+                        # queue while active grants or older waiters temporarily
+                        # consume it; fail only when quarantine itself blocks us.
+                        if any(quarantined_use[key] >= values[key] for key in current_ticket.resources) or any(
+                            _workspace_conflict(current_ticket, other) for other in quarantined
                         ):
                             raise BackendError("scheduler_quarantined")
                 self._watch_owners(owners)
@@ -469,7 +470,8 @@ class SharedScheduler:
                 if remaining <= 0:
                     raise BackendError("queue_timeout")
                 try:
-                    await asyncio.wait_for(self._event.wait(), remaining)
+                    async with asyncio.timeout(remaining):
+                        await self._event.wait()
                 except TimeoutError:
                     # A lost wakeup is recovered at the queue deadline. Recheck
                     # once before deciding; expired tickets cannot be dispatched.
