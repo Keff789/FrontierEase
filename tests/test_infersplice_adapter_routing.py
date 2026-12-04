@@ -99,7 +99,7 @@ def test_diagnostics_keeps_reported_hypotheses_separate_from_observed_http(tmp_p
     service = Service(AppConfig(), store)
     legacy = store.start_task(backend="external")
     store.finish_task(legacy.task_id, status="completed")
-    task = store.start_task(backend="openai-compatible")
+    task = store.start_task(backend="openai-compatible", owner_id=service._owner_id)
     with capture_timeouts() as trace:
         record_inference_http("attempt")
         record_inference_http("headers")

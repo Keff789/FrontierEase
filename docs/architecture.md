@@ -72,3 +72,7 @@ Investigate Grok Build as MCP client, noninteractive coding backend and Grok Bot
 ## Future web UI
 
 Management console, not another chat app. Display actual health, task state and measured resources, not invented percentages. Add a diagnostics view with task traces, failure categories, feedback coverage, acceptance/rework, capability gaps and evidence for improvement; distinguish verified metrics from estimates and unknowns. Future views may expose provider usage, quotas and reset windows, pricing provenance, budget reservations and routing preferences/decision explanations. Use masked credential references and authorization. Consider FastAPI and TypeScript after core stability. Remote access requires authentication and explicit workspace/data policies.
+
+## Local multi-client operation
+
+Each Codex or Claude Code stdio connection starts its own FrontierEase process. Rutherford jobs, continuation handles and caller authorization stay with that process. An opt-in local SQLite scheduling catalogue coordinates resource and workspace leases across participating processes without storing prompts or results. See [shared scheduling](shared-scheduling.md) for admission, cancellation and recovery semantics.

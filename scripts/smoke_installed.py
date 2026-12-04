@@ -61,6 +61,7 @@ async def main() -> None:
                 "cancel_job",
                 "job_result",
                 "health_check",
+                "probe_endpoint",
                 "list_agents",
                 "list_models",
                 "list_providers",

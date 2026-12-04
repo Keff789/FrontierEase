@@ -8,7 +8,7 @@ Observable, measurable orchestration for heterogeneous AI models and coding agen
 
 FrontierEase is an early-stage open-source project for delegating software engineering tasks across local models, hosted model APIs and existing coding agents through the Model Context Protocol (MCP).
 
-> **Project status: pre-alpha / development.** This branch provides a locally installable foundation candidate. The roadmap tracks release gates and future capabilities.
+> **Project status.** FrontierEase provides a native Linux foundation with local multi-client orchestration. The roadmap tracks integration gates and future capabilities.
 
 ## Why FrontierEase?
 
@@ -68,6 +68,8 @@ Configure one MCP stdio server with the executable `.venv/bin/frontierease` from
 - [Vision and architecture](docs/architecture.md)
 - [Roadmap](docs/roadmap.md)
 - [Observability and feedback](docs/observability.md)
+- [Claude Code setup](docs/claude.md)
+- [Shared scheduling and recovery](docs/shared-scheduling.md)
 - [Evaluation methodology](docs/evaluation.md)
 - [Development guidelines](CONTRIBUTING.md)
 - [Coding agent instructions](AGENTS.md)

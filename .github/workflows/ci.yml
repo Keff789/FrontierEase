@@ -88,7 +88,8 @@ jobs:
           uv run --locked black --check \
             src/frontierease/acp_runtime.py src/frontierease/cli_text.py src/frontierease/egress.py src/frontierease/jobs.py \
             tests/test_infersplice_acp.py tests/test_infersplice_acp_options.py tests/test_infersplice_acp_profiles.py \
-            tests/test_infersplice_continuation.py tests/test_infersplice_egress.py scripts/test_rutherford.py
+            tests/test_infersplice_continuation.py tests/test_infersplice_egress.py scripts/test_rutherford.py \
+            scripts/check_release_artifacts.py tests/test_release_artifacts.py
       - name: Deterministic product tests and coverage
         run: |
           uv run --locked python -m pytest -q -m 'not integration' --cov --cov-report=term
@@ -96,13 +97,19 @@ jobs:
       - name: Vendored Rutherford regressions
         if: matrix.python == '3.12'
         run: uv run --locked python scripts/test_rutherford.py
-      - name: Build and verify installed MCP
+      - name: Build, scan and verify installed MCP
         run: |
-          uv build --no-build-isolation --wheel --out-dir "$RUNNER_TEMP/frontierease-wheel"
+          uv build --no-build-isolation --out-dir "$RUNNER_TEMP/frontierease-artifacts"
           uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/frontierease-smoke"
-          uv export --locked --no-dev --no-emit-project -o "$RUNNER_TEMP/frontierease-requirements.txt"
-          uv pip install --python "$RUNNER_TEMP/frontierease-smoke/bin/python" --require-hashes -r "$RUNNER_TEMP/frontierease-requirements.txt"
-          uv pip install --python "$RUNNER_TEMP/frontierease-smoke/bin/python" --no-deps "$RUNNER_TEMP"/frontierease-wheel/*.whl
+          uv export --locked --no-header --no-dev --no-emit-project -o "$RUNNER_TEMP/frontierease-artifacts/requirements.lock.txt"
+          git rev-parse HEAD > "$RUNNER_TEMP/frontierease-artifacts/SOURCE-COMMIT"
+          (cd "$RUNNER_TEMP/frontierease-artifacts" && sha256sum ./*.whl ./*.tar.gz requirements.lock.txt SOURCE-COMMIT > SHA256SUMS)
+          uv run --locked python scripts/check_release_artifacts.py \
+            "$RUNNER_TEMP"/frontierease-artifacts/*.whl "$RUNNER_TEMP"/frontierease-artifacts/*.tar.gz \
+            "$RUNNER_TEMP/frontierease-artifacts/requirements.lock.txt" \
+            "$RUNNER_TEMP/frontierease-artifacts/SHA256SUMS" "$RUNNER_TEMP/frontierease-artifacts/SOURCE-COMMIT"
+          uv pip install --python "$RUNNER_TEMP/frontierease-smoke/bin/python" --require-hashes -r "$RUNNER_TEMP/frontierease-artifacts/requirements.lock.txt"
+          uv pip install --python "$RUNNER_TEMP/frontierease-smoke/bin/python" --no-deps "$RUNNER_TEMP"/frontierease-artifacts/*.whl
           candidate_version="$(uv run --locked python -c 'import importlib.metadata as m; print(m.version("frontierease"))')"
           cd "$RUNNER_TEMP"
           "$RUNNER_TEMP/frontierease-smoke/bin/python" -I "$GITHUB_WORKSPACE/scripts/smoke_installed.py" "$candidate_version"

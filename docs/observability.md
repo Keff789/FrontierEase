@@ -36,6 +36,8 @@ Proposed tools (names and schemas subject to implementation review):
 | get_diagnostics | Group recurring failure signatures and capability gaps |
 | get_statistics | Retrieve aggregate metrics with coverage and denominators |
 
+The MCP service binds newly created tasks to a random internal owner for that service instance. Feedback and issue writes require that owner in the journal transaction. Ownership values never come from MCP arguments and are omitted from task results and exports. A new service instance cannot report against another instance's task or claim historical ownerless tasks. The trusted local operator API retains access to historical records. The additive ownership table preserves older journal readers. Older executables retain their previous write behavior, so shared metadata isolation requires updated writers. This is logical caller isolation for one local user.
+
 Prioritize report_feedback and report_issue plus automatic failure capture; add query tools as required. Task results should expose an ID for correlation. Validate task existence, authorized access and schema; define how duplicate submissions and corrections are handled. Distinguish reporter assertions from server-observed facts. Record test evidence as independently verified only when a trusted verifier actually ran. Do not make subjective scores mandatory. Keep simple consultations lightweight; capture missing feedback explicitly for delegated work.
 
 Example proposed feedback payload (synthetic):

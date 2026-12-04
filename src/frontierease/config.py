@@ -116,6 +116,7 @@ class ProviderConfig(_CapableRecord):
 
 class EndpointConfig(_CapableRecord):
     provider: str
+    enabled: bool = True
     base_url: str = Field(repr=False)
     locality: Literal["local", "external"] = "local"
     api_key_env: str | None = Field(default=None, repr=False)
@@ -187,6 +188,8 @@ class ModelConfig(_CapableRecord):
     context_window: int | None = Field(default=None, ge=1, le=9_223_372_036_854_775_807)
     max_output_tokens: int = Field(default=1024, ge=1, le=1_048_576)
     reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh", "max", "none"] | None = None
+    thinking: Literal["enabled", "disabled"] | None = None
+    stream_include_usage: bool = False
     tool_calling: bool = False
     multimodal: bool = False
     allowed_tasks: list[Literal["ask", "delegate"]] = Field(default_factory=_default_model_tasks)
@@ -256,6 +259,7 @@ class AgentConfig(_CapableRecord):
     acp_egress_hosts: list[str] = Field(default_factory=list, max_length=32, repr=False)
     acp_allow_write: bool = False
     acp_session_continuation: bool = False
+    opencode_session_continuation: bool = False
     acp_read_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     acp_write_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     models: list[str] = Field(default_factory=list)
@@ -301,6 +305,8 @@ class AgentConfig(_CapableRecord):
 
     @model_validator(mode="after")
     def valid_locality(self) -> AgentConfig:
+        if self.opencode_session_continuation and self.backend != "opencode":
+            raise ValueError("OpenCode continuation requires the OpenCode backend")
         if AGENT_ROUTES[self.backend].external_only and self.locality != "external":
             raise ValueError("This agent requires explicit external permission")
         if self.backend == "acp":
@@ -326,7 +332,36 @@ class AgentConfig(_CapableRecord):
         return self
 
 
+class SharedSchedulingConfig(_Record):
+    state_directory: Path
+    group_limits: dict[str, int] = Field(default_factory=dict, max_length=128)
+    agents: dict[str, list[str]] = Field(default_factory=dict)
+    endpoints: dict[str, list[str]] = Field(default_factory=dict)
+    providers: dict[str, list[str]] = Field(default_factory=dict)
+
+    @field_validator("state_directory", mode="before")
+    @classmethod
+    def absolute_state_directory(cls, value: Any) -> Path:
+        if not isinstance(value, (str, Path)) or not Path(value).is_absolute():
+            raise ValueError("Scheduling requires an absolute private state directory")
+        return Path(value)
+
+    @model_validator(mode="after")
+    def valid_groups(self) -> SharedSchedulingConfig:
+        for name, capacity in self.group_limits.items():
+            _identifier(name)
+            if not 1 <= capacity <= 64:
+                raise ValueError("Invalid scheduling group capacity")
+        for routes in (self.agents, self.endpoints, self.providers):
+            for name, groups in routes.items():
+                _identifier(name)
+                if len(groups) != len(set(groups)) or any(group not in self.group_limits for group in groups):
+                    raise ValueError("Invalid scheduling group assignment")
+        return self
+
+
 class AppConfig(_Record):
+    shared_scheduling: SharedSchedulingConfig | None = None
     timeout_profile: Literal["legacy", "development"] = "legacy"
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     endpoints: dict[str, EndpointConfig] = Field(default_factory=dict)
@@ -345,7 +380,10 @@ class AppConfig(_Record):
     @classmethod
     def apply_timeout_profile(cls, value: Any) -> Any:
         """Apply an explicit development profile without replacing operator overrides."""
-        if not isinstance(value, dict) or value.get("timeout_profile") != "development":
+        if not isinstance(value, dict):
+            return value
+        profile = value.get("timeout_profile", "development" if value.get("shared_scheduling") else "legacy")
+        if profile != "development":
             return value
 
         def defaults(record: Any, limits: dict[str, float]) -> Any:
@@ -353,7 +391,7 @@ class AppConfig(_Record):
                 record = record.model_dump(exclude_unset=True)
             return {**limits, **record} if isinstance(record, dict) else record
 
-        result = {"timeout_seconds": 600.0, **value}
+        result = {"timeout_profile": profile, "timeout_seconds": 600.0, **value}
         endpoints = result.get("endpoints")
         if isinstance(endpoints, dict):
             result["endpoints"] = {
@@ -392,6 +430,18 @@ class AppConfig(_Record):
 
     @model_validator(mode="after")
     def valid_routes(self) -> AppConfig:
+        if self.shared_scheduling is not None:
+            shared = self.shared_scheduling
+            for routes, registry_ids in (
+                (shared.agents, self.agents.keys()),
+                (shared.endpoints, self.endpoints.keys()),
+                (shared.providers, self.providers.keys()),
+            ):
+                if not routes.keys() <= registry_ids:
+                    raise ValueError("Unknown scheduled route")
+            state = shared.state_directory.resolve()
+            if any(state.is_relative_to(workspace.resolve()) for workspace in self.workspaces):
+                raise ValueError("Keep scheduling state outside approved workspaces")
         for registry in (self.providers, self.endpoints, self.models, self.agents):
             for key in registry:
                 _identifier(key)
@@ -525,6 +575,8 @@ def resolve_endpoint_id(config: AppConfig, endpoint_id: str, *, allow_external: 
     endpoint = config.endpoints.get(endpoint_id)
     if endpoint is None:
         raise BackendError("unknown_endpoint")
+    if not endpoint.enabled:
+        raise BackendError("endpoint_disabled")
     if endpoint.locality == "external" and allow_external is not True:
         raise BackendError("external_permission_required")
     reference = _REFERENCE.fullmatch(endpoint.base_url)

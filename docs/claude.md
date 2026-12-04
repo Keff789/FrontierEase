@@ -1,0 +1,32 @@
+# Claude Code as an MCP caller
+
+Claude Code can call the same FrontierEase tools used by Codex. Install and sign in to the official client using its supported workflow, then select an already verified FrontierEase executable or private launcher. Keep provider credentials in the selected server profile. The setup command below registers a user-scoped stdio server with a 900-second tool timeout.
+
+~~~sh
+python3 scripts/setup_claude.py --command /absolute/path/to/frontierease \
+  --arg=--config --arg /absolute/path/to/private/config.yaml --instructions
+~~~
+
+For a private launcher that already selects its configuration, omit both arguments. Use --claude to select an absolute official client executable, or --name to choose another server name. The script calls the official claude mcp add-json --scope user interface, reuses an identical registration and rejects a conflicting entry. The optional instructions flag maintains a marked section in user CLAUDE.md. Existing neighboring registrations and instruction text are preserved. CLAUDE_CONFIG_DIR, when set, selects the client profile for this operation. No model request or login occurs during setup.
+
+Verify the registered executable with claude mcp get frontierease, then start Claude and ask it to call frontierease.health_check once. The health check uses local server configuration. Requests to Claude use its selected model and official authentication. User-scoped MCP registration is documented in the [Claude Code MCP guide](https://code.claude.com/docs/en/mcp).
+
+For blocking delegation in an interactive Claude session, start the client with this environment setting.
+
+~~~sh
+CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0 claude
+~~~
+
+The per-server tool timeout covers the call. MCP_TIMEOUT controls startup separately. If setting the caller-wide tool and idle limits, use MCP_TOOL_TIMEOUT=900000 and CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=900000 in the launching environment or merge the values into the caller's settings.json.env map. MCP server environment fields configure the child process. Avoid replacing a user settings file to add these values.
+
+With automatic backgrounding disabled, a foreground MCP call waits until completion or its caller deadline. A 600-second worker task can also wait in a resource queue, so choose a longer caller wait when needed or submit once with delegate_async and collect with wait_jobs. A caller-wait timeout leaves a healthy asynchronous job running. The [official environment reference](https://code.claude.com/docs/en/env-vars) describes current timeout and backgrounding behavior.
+
+Use delegate_blocking for one coherent package. Submit non-overlapping scopes independently with delegate_async, then use one blocking wait_jobs call. Return compact results, keep larger artifacts in the approved workspace and run independent verification. Configure model reasoning in the server profile. Restrict any unencrypted inference route to synthetic or explicitly non-sensitive inputs. Caller and worker usage may have different measurement scopes, and unknown subscription consumption stays unknown.
+
+To remove the registration and its marked instructions, run the same setup script against the selected client profile.
+
+~~~sh
+python3 scripts/setup_claude.py --remove
+~~~
+
+This was checked with Claude Code 2.1.334 using a temporary profile, a synthetic provider and the actual installed MCP server. In a deterministic 600-second experiment, the official client made one MCP tool call and two synthetic model requests, one before and one after the wait. No model request or tool polling occurred during the wait. Live validation used separate synthetic workspaces and the official cached authentication. The Antigravity result completed and passed an independent file check. The OpenCode/Qwen result passed the file check but reported a task timeout after the final streaming response did not complete. Official documentation supports user instructions at ~/.claude/CLAUDE.md. [Claude Code memory guide](https://code.claude.com/docs/en/memory)

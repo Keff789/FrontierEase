@@ -204,6 +204,7 @@ async def test_stdio_protocol_and_sanitized_error_without_provider(tmp_path):
             "cancel_job",
             "job_result",
             "health_check",
+            "probe_endpoint",
             "list_agents",
             "list_models",
             "list_providers",

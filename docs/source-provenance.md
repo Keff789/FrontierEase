@@ -11,7 +11,7 @@ The project owner selected Apache-2.0 on 2026-12-04 and approved the release of 
 
 ## Contribution clearance
 
-Git identifies the author recorded for each change. Establish permission independently for contributions with another rights holder and record which paths the clearance covers. Release review must verify contribution rights, source provenance and any shared-history exposure against the exact release ref. The product license decision itself supplies no third-party or employer authorization.
+Following the v0.1.0 release, the project owner confirmed that the product license, existing contribution rights and employer-related rights are resolved. Existing contributions retain their recorded license grants and third-party notices. Review the provenance and rights of any newly incorporated material and verify the source and reachable history of each release ref.
 
 New contributions follow the [contribution guidelines](../CONTRIBUTING.md). FrontierEase's MCP and ACP interfaces and configurable adapters allow independent extensions. The Apache-2.0 core can be used commercially under its published terms. An independently distributed extension can use its own license, subject to the licenses of the code it incorporates.
 

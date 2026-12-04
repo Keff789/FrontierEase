@@ -56,9 +56,22 @@ TOOLS = [
     _tool("list_agents", "List configured coding agents and executable discovery status."),
     _tool("health_check", "Check local server readiness without contacting model providers."),
     _tool(
+        "probe_endpoint",
+        "Run an explicit health and model-discovery request against one enabled endpoint.",
+        {"endpoint": IDENTIFIER, "allow_external": BOOL},
+        ("endpoint",),
+    ),
+    _tool(
         "ask",
         "Send text to a configured model without filesystem access or tools. External routes require consent.",
-        {"model": IDENTIFIER, "prompt": PROMPT, "allow_external": BOOL, "confidential": BOOL, **CAPABILITIES},
+        {
+            "model": IDENTIFIER,
+            "prompt": PROMPT,
+            "allow_external": BOOL,
+            "confidential": BOOL,
+            "stream": BOOL,
+            **CAPABILITIES,
+        },
         ("model", "prompt"),
     ),
     _tool(
@@ -75,7 +88,7 @@ TOOLS = [
     ),
     _tool(
         "delegate_blocking",
-        "Submit and block for a compact job result. Reuse request_id after disconnect; a caller-wait timeout leaves the job running.",
+        "Submit and block for a compact job result. Reuse request_id on the same connection; a caller-wait timeout leaves the job running.",
         {**DELEGATE_PROPERTIES, "request_id": IDENTIFIER, "wait_timeout_seconds": WAIT_TIMEOUT},
         ("agent", "workspace", "prompt"),
     ),
@@ -158,6 +171,10 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
                 raise BackendError("invalid_arguments")
             if name in readers:
                 result = readers[name]()
+            elif name == "probe_endpoint":
+                result = await service.probe_endpoint(
+                    arguments["endpoint"], allow_external=arguments.get("allow_external", False)
+                )
             elif name == "report_feedback":
                 result = service.report_feedback(cast(FeedbackArguments, arguments))
             elif name == "report_issue":
@@ -212,6 +229,9 @@ async def serve(service: Service) -> None:
                 await asyncio.shield(cleanup)
             except asyncio.CancelledError:
                 cancelled = True
-        cleanup.result()
+        try:
+            cleanup.result()
+        finally:
+            service.close()
         if cancelled:
             raise asyncio.CancelledError

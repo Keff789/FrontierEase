@@ -4,6 +4,16 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+- Add opt-in native OpenCode continuation using scoped single-use handles and private per-session data. Preserve cancellation during native execution and direct model requests.
+- Scan release archives, requirements, checksums and source markers for credential and machine-specific information before publication.
+- Keep spare shared-resource capacity available when a different lease is quarantined. Preserve cancellation when a queued request is granted concurrently and detect failed owners on hosts that restrict process-exit notifications.
+- Add opt-in shared scheduling and write-conflict protection across local MCP server processes. Keep queue deadlines separate from execution and quarantine unconfirmed worker teardown.
+- Add official user-scoped Claude Code registration and persistent delegation guidance.
+- Bind caller-reported feedback and issues to tasks created by the same MCP service instance while preserving operator history reads.
+- Prepare a disabled self-hosted DeepSeek profile using the shared OpenAI-compatible transport. Add explicit endpoint health and discovery, direct SSE consultation, and round-trip output throughput telemetry.
+
 ## [0.1.1] - 2026-12-04
 
 - Disconnect active inference relay and ACP egress peers before waiting for listener shutdown. This lets cancellation clean up a stalled connection without waiting for the backend.

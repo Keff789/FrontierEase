@@ -9,7 +9,7 @@ from typing import Any, Literal, TypedDict
 
 import httpx
 
-from .completion import completion_text
+from .completion import StreamCompletion, completion_text
 from .config import AppConfig, ResolvedEndpoint, resolve_endpoint, resolve_model_name
 from .diagnostics import record_inference_http, record_timeout
 from .errors import BackendError
@@ -81,6 +81,13 @@ async def _request(endpoint: ResolvedEndpoint, payload: dict[str, Any]) -> dict[
                 raise BackendError("rate_limited")
             if not 200 <= response.status_code < 300:
                 raise BackendError("backend_http_error")
+            streaming = payload.get("stream") is True
+            if (
+                streaming
+                and response.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "text/event-stream"
+            ):
+                raise BackendError("invalid_response")
+            assembler = StreamCompletion() if streaming else None
             chunks = []
             size = 0
             body = response.aiter_bytes()
@@ -91,7 +98,8 @@ async def _request(endpoint: ResolvedEndpoint, payload: dict[str, Any]) -> dict[
                 # The explicit body timer makes overlapping limits deterministic,
                 # including with in-memory transports that do not enforce I/O timeouts.
                 try:
-                    chunk = await asyncio.wait_for(body.__anext__(), body_limit)
+                    async with asyncio.timeout(body_limit):
+                        chunk = await anext(body)
                 except StopAsyncIteration:
                     break
                 except TimeoutError:
@@ -103,8 +111,15 @@ async def _request(endpoint: ResolvedEndpoint, payload: dict[str, Any]) -> dict[
                 size += len(chunk)
                 if size > _MAX_RESPONSE_BYTES:
                     raise BackendError("response_too_large")
-                chunks.append(chunk)
+                if assembler is not None:
+                    assembler.feed(chunk)
+                    if assembler.done:
+                        break
+                else:
+                    chunks.append(chunk)
             record_inference_http("completed")
+            if assembler is not None:
+                return assembler.finish()
             try:
                 data = json.loads(b"".join(chunks))
             except (ValueError, UnicodeError):
@@ -114,10 +129,14 @@ async def _request(endpoint: ResolvedEndpoint, payload: dict[str, Any]) -> dict[
             return data
 
 
-async def ask(config: AppConfig, model_id: str, prompt: str, *, allow_external: bool = False) -> AskResult:
+async def ask(
+    config: AppConfig, model_id: str, prompt: str, *, allow_external: bool = False, stream: bool = False
+) -> AskResult:
     """Consult a model without tool access; no retries or fallback routes."""
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > _MAX_PROMPT_CHARS:
         raise BackendError("invalid_prompt")
+    if type(stream) is not bool:
+        raise BackendError("invalid_arguments")
     model = config.models.get(model_id)
     if model is None:
         raise BackendError("unknown_model")
@@ -128,17 +147,21 @@ async def ask(config: AppConfig, model_id: str, prompt: str, *, allow_external: 
         "model": resolve_model_name(model),
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": model.max_output_tokens,
-        "stream": False,
+        "stream": stream,
     }
+    if stream and model.stream_include_usage:
+        payload["stream_options"] = {"include_usage": True}
+    if model.thinking is not None:
+        payload["thinking"] = {"type": model.thinking}
     if model.reasoning_effort is not None:
         payload["reasoning_effort"] = model.reasoning_effort
+    task_limit = min(config.timeout_seconds, endpoint.timeout_seconds)
     started = time.perf_counter()
     try:
-        data = await asyncio.wait_for(
-            _request(endpoint, payload), timeout=min(config.timeout_seconds, endpoint.timeout_seconds)
-        )
+        async with asyncio.timeout(task_limit):
+            data = await _request(endpoint, payload)
     except TimeoutError:
-        record_timeout("api", "task", min(config.timeout_seconds, endpoint.timeout_seconds))
+        record_timeout("api", "task", task_limit)
         raise BackendError(
             "task_timeout", metrics=TaskMetrics(backend_roundtrip_ms=(time.perf_counter() - started) * 1000)
         ) from None

@@ -329,6 +329,7 @@ _TASK_METRICS: dict[str, tuple[str, SemanticType]] = {
         ("end_to_end_ms", "mcp_overhead_ms", "queue_ms", "cli_start_ms", "inference_ms", "backend_roundtrip_ms"),
         ("milliseconds", "duration"),
     ),
+    "output_tokens_per_second": ("tokens_per_second", "rate"),
     "cost_usd": ("USD", "delta"),
     "cpu_seconds": ("seconds", "delta"),
     "peak_rss_bytes": ("bytes", "gauge"),
@@ -361,17 +362,22 @@ def task_measurements(task: TaskLike) -> tuple[MetricSample, ...]:
     metrics = record["metrics"]
     for name, (unit, semantic_type) in _TASK_METRICS.items():
         value = metrics.get(name)
-        quality: DataQuality = "missing" if value is None else "unclassified"
+        rate = name == "output_tokens_per_second"
+        quality: DataQuality = "missing" if value is None else "estimated" if rate else "unclassified"
         result.append(
             MetricSample(
                 name,
                 value,
                 unit,
-                "unknown",
+                "local" if rate else "unknown",
                 "task_journal",
                 "task",
                 semantic_type,
-                "journal_" + str(record["usage_scope"]) + "_" + name,
+                (
+                    "reported_output_over_backend_roundtrip"
+                    if rate
+                    else "journal_" + str(record["usage_scope"]) + "_" + name
+                ),
                 observed_at,
                 scope_id=task_id,
                 correlation=correlation,
