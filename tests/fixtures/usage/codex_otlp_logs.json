@@ -1,0 +1,170 @@
+[
+ {
+  "resourceLogs": [
+   {
+    "resource": {
+     "attributes": []
+    },
+    "scopeLogs": [
+     {
+      "scope": {
+       "name": "codex_otel.log_only"
+      },
+      "logRecords": [
+       {
+        "timeUnixNano": "0",
+        "body": null,
+        "attributes": [
+         {
+          "key": "event.name",
+          "value": {
+           "stringValue": "codex.sse_event"
+          }
+         },
+         {
+          "key": "event.kind",
+          "value": {
+           "stringValue": "response.completed"
+          }
+         },
+         {
+          "key": "input_token_count",
+          "value": {
+           "stringValue": "2"
+          }
+         },
+         {
+          "key": "output_token_count",
+          "value": {
+           "stringValue": "0"
+          }
+         },
+         {
+          "key": "cached_token_count",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "cache_write_token_count",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "reasoning_token_count",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "tool_token_count",
+          "value": {
+           "stringValue": "2"
+          }
+         },
+         {
+          "key": "conversation.id",
+          "value": {
+           "stringValue": "01a2479e-9d3a-7a63-b432-0b158b80f1d4"
+          }
+         },
+         {
+          "key": "model",
+          "value": {
+           "stringValue": "gpt-6.2-sol"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "resourceLogs": [
+   {
+    "resource": {
+     "attributes": []
+    },
+    "scopeLogs": [
+     {
+      "scope": {
+       "name": "codex_otel.log_only"
+      },
+      "logRecords": [
+       {
+        "timeUnixNano": "0",
+        "body": null,
+        "attributes": [
+         {
+          "key": "event.name",
+          "value": {
+           "stringValue": "codex.sse_event"
+          }
+         },
+         {
+          "key": "event.kind",
+          "value": {
+           "stringValue": "response.completed"
+          }
+         },
+         {
+          "key": "input_token_count",
+          "value": {
+           "stringValue": "18172"
+          }
+         },
+         {
+          "key": "output_token_count",
+          "value": {
+           "stringValue": "5"
+          }
+         },
+         {
+          "key": "cached_token_count",
+          "value": {
+           "intValue": "13696"
+          }
+         },
+         {
+          "key": "cache_write_token_count",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "reasoning_token_count",
+          "value": {
+           "intValue": "0"
+          }
+         },
+         {
+          "key": "tool_token_count",
+          "value": {
+           "stringValue": "18177"
+          }
+         },
+         {
+          "key": "conversation.id",
+          "value": {
+           "stringValue": "01a2479e-9d3a-7a63-b432-0b158b80f1d4"
+          }
+         },
+         {
+          "key": "model",
+          "value": {
+           "stringValue": "gpt-6.2-sol"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+]
