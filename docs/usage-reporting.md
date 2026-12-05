@@ -67,3 +67,17 @@ sequential, native parallel, delegated) and share one specification, snapshot, m
 hidden acceptance validator; cache differences are reported rather than hidden. Negative results are kept.
 Fixtures in `benchmarks/` carry a complexity class (XS to XL) derived from observable properties (files,
 independent packages, cross-file dependencies, requirements), never from generated size.
+
+## Observed benchmark (isolated profiles, one pair)
+
+Observation, not a conclusion: Claude Code on the `t4_multi` multi-module fixture (complexity M), one run per
+arm, isolated client homes, same snapshot and hidden validator. Both arms passed the validator first pass.
+
+| Arm | Wall clock | Requests | Output tokens | Cache read | Client-reported cost estimate |
+|---|---|---|---|---|---|
+| direct sequential | 62.6 s | 6 | 7,670 | 137,141 | 0.330 USD |
+| FrontierEase delegated | 467.0 s | 9 | 3,912 | 240,370 | 0.315 USD |
+
+Delegation halved premium output tokens but raised cache reads, saved about 5 % of the client-reported
+estimate and was 7.5 times slower, because the worker run dominates wall clock. A single sample supports
+no savings claim; variability needs repeats. Codex overhead decomposition is still open.
