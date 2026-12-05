@@ -16,6 +16,10 @@ from .telemetry import TelemetryStore
 def main() -> None:
     import sys
 
+    if sys.argv[1:3] == ["report", "savings"]:
+        from .usage.savings import run_savings_cli
+
+        raise SystemExit(run_savings_cli(sys.argv[3:]))
     if sys.argv[1:2] == ["report"]:
         from .usage.report import main as report_main
 

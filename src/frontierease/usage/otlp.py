@@ -49,6 +49,8 @@ def number(value: Any) -> float | None:
 
 def iso_from_nanos(raw: Any) -> str | None:
     try:
+        if int(raw) <= 0:
+            return None
         return datetime.fromtimestamp(int(raw) / 1e9, UTC).isoformat()
     except (TypeError, ValueError, OverflowError, OSError):
         return None
@@ -68,6 +70,8 @@ def log_records(payload: dict[str, Any] | list[Any], keep: frozenset[str]) -> li
                         key = attribute.get("key") if isinstance(attribute, dict) else None
                         if key in keep:
                             attributes[key] = _value(attribute.get("value"))
-                    attributes["_time"] = iso_from_nanos(record.get("timeUnixNano"))
+                    attributes["_time"] = iso_from_nanos(record.get("timeUnixNano")) or iso_from_nanos(
+                        record.get("observedTimeUnixNano")
+                    )
                     out.append(attributes)
     return out

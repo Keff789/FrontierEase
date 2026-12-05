@@ -75,7 +75,8 @@
            "stringValue": "gpt-6.2-sol"
           }
          }
-        ]
+        ],
+        "observedTimeUnixNano": "1796497908999119589"
        }
       ]
      }
@@ -159,7 +160,8 @@
            "stringValue": "gpt-6.2-sol"
           }
          }
-        ]
+        ],
+        "observedTimeUnixNano": "1796497910558087653"
        }
       ]
      }

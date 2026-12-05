@@ -49,7 +49,7 @@ def test_otlp_fixture_exact_values() -> None:
     assert e.session_id == "01a2479e-9d3a-7a63-b432-0b158b80f1d4"
     assert e.request_id is None
     assert e.model == "gpt-6.2-sol"
-    assert e.timestamp == iso_from_nanos("0")
+    assert e.timestamp == "2026-12-05T19:11:50.558088+00:00"
     assert e.input_tokens == 4476
     assert e.cache_read_tokens == 13696
     assert e.cache_write_tokens == 0
