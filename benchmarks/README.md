@@ -22,6 +22,7 @@ uv run --locked python benchmarks/analyze.py /tmp/infersplice-infra.jsonl
 | `api-pagination` | Injected paginated API transport | Real coding agent, opt-in |
 | `analysis-flow` | Repository analysis and structured report | Real coding agent, opt-in |
 | `parallel-modules` | Two independently implementable modules | Real coding agent, opt-in |
+| `parallel-suite` | Four independent modules (complexity L) | Real coding agent, opt-in |
 | `infra-backend-failure` | Backend error/recovery, delegation and paired latency | Local deterministic fixtures |
 | `infra-timeout` | API/CLI deadlines and descendant termination | Local deterministic fixtures |
 | `infra-workspace` | Workspace and write permission denial | Local deterministic fixture |
@@ -60,3 +61,10 @@ invalid arguments return 2. A failed or unsupported verifier never passes.
 Prompts, candidate source and agent responses are excluded from result rows.
 Infrastructure success and a single real coding proof do not establish a
 comparative quality, token, cost or performance advantage.
+
+## Complexity classes
+
+`suite.PROPERTIES` records observable properties per task (files, independent packages, cross-file
+dependencies, separately checked requirements); `suite.complexity_of(task_id)` derives XS-XL from them,
+never from generated line counts. Current fixtures cover S, M and L; XL (six or more files with four or
+more cross-file dependencies) is defined but has no fixture yet.

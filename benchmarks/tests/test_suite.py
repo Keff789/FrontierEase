@@ -89,14 +89,62 @@ def credit_total(lines): return -subtotal(lines)
 """,
         "words.py": "import re\ndef word_counts(text):\n    result = {}\n    for word in re.findall('[a-z]+', text.lower()):\n        result[word] = result.get(word, 0) + 1\n    return result\n",
     },
+    "parallel-suite": {
+        "slug.py": "import re\ndef slugify(text):\n    return re.sub('[^a-z0-9]+', '-', text.lower()).strip('-')\n",
+        "ring.py": """class RingBuffer:
+    def __init__(self, capacity):
+        if type(capacity) is not int or capacity <= 0: raise ValueError()
+        self.capacity, self._items = capacity, []
+    def append(self, item):
+        self._items.append(item)
+        del self._items[:-self.capacity]
+    def items(self): return list(self._items)
+    def __len__(self): return len(self._items)
+""",
+        "roman.py": """PAIRS = [(1000, 'M'), (900, 'CM'), (500, 'D'), (400, 'CD'), (100, 'C'), (90, 'XC'), (50, 'L'), (40, 'XL'), (10, 'X'), (9, 'IX'), (5, 'V'), (4, 'IV'), (1, 'I')]
+def to_roman(n):
+    if type(n) is not int or not 1 <= n <= 3999: raise ValueError()
+    out = ''
+    for value, text in PAIRS:
+        while n >= value:
+            out += text; n -= value
+    return out
+def from_roman(s):
+    total, rest = 0, s
+    for value, text in PAIRS:
+        while rest.startswith(text):
+            total += value; rest = rest[len(text):]
+    if not s or rest or to_roman(total) != s: raise ValueError()
+    return total
+""",
+        "matrix.py": """def _check(m):
+    if not m or any(len(row) != len(m[0]) for row in m): raise ValueError()
+def transpose(m):
+    _check(m)
+    return [list(column) for column in zip(*m)]
+def matmul(a, b):
+    _check(a); _check(b)
+    if len(a[0]) != len(b): raise ValueError()
+    return [[sum(x * y for x, y in zip(row, column)) for column in zip(*b)] for row in a]
+""",
+    },
 }
 
 
 class SuiteTests(unittest.TestCase):
-    def test_ten_distinct_tasks(self):
+    def test_complexity_is_derived_from_observable_properties(self):
+        from suite import complexity_of
+
+        self.assertEqual(
+            {task.id: complexity_of(task.id) for task in TASKS},
+            {"bugfix-spans": "S", "unit-shipping": "S", "feature-chunks": "S", "refactor-billing": "S",
+             "api-pagination": "M", "analysis-flow": "M", "parallel-modules": "M", "parallel-suite": "L"},
+        )
+
+    def test_eleven_distinct_tasks(self):
         identifiers = [task.id for task in TASKS] + [item[0] for item in run.INFRA_TASKS]
-        self.assertEqual(len(identifiers), 10)
-        self.assertEqual(len(set(identifiers)), 10)
+        self.assertEqual(len(identifiers), 11)
+        self.assertEqual(len(set(identifiers)), 11)
 
     def test_every_starting_fixture_fails_and_trusted_solution_passes(self):
         # These are reviewed, static test fixtures, never output from an agent.
