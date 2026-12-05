@@ -94,12 +94,23 @@ def _str_list(value: Any, label: str) -> list[str]:
 
 def _validate_arm(raw_arm: Any, arm_name: str, pair_label: str) -> dict[str, Any]:
     label = f"{pair_label}.arms.{arm_name}"
+    optional: dict[str, Any] = {}
+    if isinstance(raw_arm, dict):
+        raw_arm = dict(raw_arm)
+        for key in ("workflow_id", "arm_kind"):
+            if key in raw_arm:
+                optional[key] = raw_arm.pop(key)
     obj = _check_exact_keys(raw_arm, _ARM_KEYS, label)
+    if optional.get("workflow_id") is not None:
+        _req_str(optional["workflow_id"], f"{label}.workflow_id")
+    if optional.get("arm_kind") not in (None, "direct_sequential", "native_parallel", "frontierease"):
+        raise ValueError(f"{label}.arm_kind is invalid")
     sessions = _str_list(obj["sessions"], f"{label}.sessions")
     worker_task_ids = _str_list(obj["worker_task_ids"], f"{label}.worker_task_ids")
     if arm_name == "baseline" and worker_task_ids:
         raise ValueError(f"{label}.worker_task_ids must be empty for baseline")
     return {
+        **optional,
         "sessions": sessions,
         "worker_task_ids": worker_task_ids,
         "verified": _opt_bool(obj["verified"], f"{label}.verified"),
@@ -392,6 +403,40 @@ def compute_savings(
     return sorted_result
 
 
+def annotate_with_evaluation(result: dict[str, Any], manifest: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    """Attach per-arm evaluation evidence (quality, first pass, interventions, timing) and methodology caveats.
+
+    Quality, duration and rework stay separate dimensions; nothing here changes the premium-token claim status.
+    """
+    by_id = {row["workflow_id"]: row for row in rows}
+    raw_pairs = {pair["pair_id"]: pair for pair in manifest["pairs"]}
+    for pair in result["pairs"]:
+        arms = raw_pairs[pair["pair_id"]]["arms"]
+        evaluation: dict[str, Any] = {}
+        for name in ("baseline", "treatment"):
+            arm = arms[name]
+            row = by_id.get(arm.get("workflow_id")) if arm.get("workflow_id") else None
+            evaluation[name] = {
+                "arm_kind": arm.get("arm_kind"),
+                "workflow_id": arm.get("workflow_id"),
+                "disposition": row.get("disposition") if row else None,
+                "first_pass_derived": row["disposition"].get("first_pass_derived") if row and row.get("disposition") else None,
+                "interventions": row.get("interventions") if row else None,
+                "mandatory_gates_ok": row.get("mandatory_gates_ok") if row else None,
+                "quality_final_result": row.get("quality_final_result") if row else None,
+                "timing": row.get("timing") if row else None,
+            }
+        caveats = pair["caveats"]
+        base_kind = evaluation["baseline"]["arm_kind"]
+        if base_kind is None:
+            caveats.append("baseline_kind_unknown")
+        treat_timing = evaluation["treatment"]["timing"] or {}
+        parallelism = (treat_timing.get("worker_execution") or {}).get("effective_parallelism")
+        if base_kind == "direct_sequential" and isinstance(parallelism, (int, float)) and parallelism > 1:
+            caveats.append("parallel_gain_not_attributable_vs_sequential_baseline")
+        pair["evaluation"] = evaluation
+
+
 def _fmt_pct(rel: float | None) -> str:
     if rel is None:
         return "null"
@@ -503,6 +548,11 @@ def run_savings_cli(argv: list[str]) -> int:
         return 2
 
     result = compute_savings(manifest, events, catalog=catalog)
+    if any(arm.get("workflow_id") for pair in manifest["pairs"] for arm in pair["arms"].values()):
+        from .evalreport import build_workflow_rows
+        from .evalstore import EvaluationStore
+
+        annotate_with_evaluation(result, manifest, build_workflow_rows(EvaluationStore(ledger_path), events))
     if args.json:
         print(json.dumps(result, allow_nan=False, sort_keys=True))
     else:

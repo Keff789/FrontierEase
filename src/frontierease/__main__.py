@@ -16,6 +16,14 @@ from .telemetry import TelemetryStore
 def main() -> None:
     import sys
 
+    if sys.argv[1:3] in (["report", "quality"], ["report", "workers"], ["report", "timing"]):
+        from .usage.evalreport import main as eval_report_main
+
+        raise SystemExit(eval_report_main(sys.argv[2:]))
+    if sys.argv[1:3] == ["usage", "record"] or sys.argv[1:3] == ["usage", "contract"]:
+        from .usage.evalcli import main as evalcli_main
+
+        raise SystemExit(evalcli_main(sys.argv[2:]))
     if sys.argv[1:3] == ["report", "savings"]:
         from .usage.savings import run_savings_cli
 
