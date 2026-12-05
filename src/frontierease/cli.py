@@ -788,6 +788,8 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
     final_part = finished[-1].get("part") if finished else None
     final_reason = final_part.get("reason") if isinstance(final_part, dict) else None
     clean_final = code == 0 and bool(answer) and final_reason == "stop"
+    if length_seen and not clean_final:
+        raise failure("output_limit", "protocol")
     session_id = None
     if capture_session:
         final = finished[-1] if finished else {}
@@ -807,8 +809,6 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             )
         ):
             raise failure("opencode_invalid_session", "protocol")
-    if length_seen and not clean_final:
-        raise failure("output_limit", "protocol")
     if tool_error and not hard_tool_error and not guard_errors and clean_final and not error_event:
         tool_error = False  # recovered read-before-write guard, run ended cleanly
     if error_event or tool_error or code:

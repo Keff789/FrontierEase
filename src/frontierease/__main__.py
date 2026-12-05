@@ -14,6 +14,16 @@ from .telemetry import TelemetryStore
 
 
 def main() -> None:
+    import sys
+
+    if sys.argv[1:2] == ["report"]:
+        from .usage.report import main as report_main
+
+        raise SystemExit(report_main(sys.argv[2:]))
+    if sys.argv[1:2] == ["usage"]:
+        from .usage.collector import main as usage_main
+
+        raise SystemExit(usage_main(sys.argv[2:]))
     parser = argparse.ArgumentParser(description="FrontierEase local stdio MCP server")
     parser.add_argument(
         "--config", type=Path, default=os.environ.get("FRONTIEREASE_CONFIG", os.environ.get("INFERSPLICE_CONFIG"))
