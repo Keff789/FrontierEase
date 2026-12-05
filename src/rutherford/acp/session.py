@@ -1596,6 +1596,25 @@ async def run_acp_turn(
         return result
 
 
+def _response_cost(response: PromptResponse) -> Cost | None:
+    """Token usage the agent reports on the prompt response itself (ACP ``PromptResponse.usage``)."""
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return None
+
+    def count(value: object) -> int | None:
+        return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
+
+    cost = Cost(
+        input_tokens=count(usage.input_tokens),
+        output_tokens=count(usage.output_tokens),
+        total_tokens=count(usage.total_tokens),
+        reasoning_tokens=count(getattr(usage, "thought_tokens", None)),
+        cache_read_tokens=count(getattr(usage, "cached_read_tokens", None)),
+    )
+    return None if all(v is None for v in cost.model_dump().values()) else cost
+
+
 def _reduce(
     descriptor: AgentDescriptor,
     target: Target,
@@ -1609,7 +1628,7 @@ def _reduce(
 ) -> DelegationResult:
     """Project the finished turn's journal + stop reason into a normalized result."""
     text = journal.message_text().strip()
-    cost = journal.usage()
+    cost = journal.usage() or _response_cost(response)
     if response.stop_reason == "refusal":
         return _failed(
             target,

@@ -81,3 +81,20 @@ agents:
 #    acp_allow_write: false
 #    acp_read_options: {} # Advertised ACP option IDs and values only.
 #    acp_write_options: {}
+
+# Codex as a delegated ACP worker (official adapter @agentclientprotocol/codex-acp, pinned and reviewed).
+# Disabled by default. Keep real paths in private configuration; see docs/rutherford.md.
+#  codex:
+#    backend: acp
+#    locality: external
+#    enabled: false
+#    executable: /absolute/path/to/readonly-support/run        # launcher that checks the pinned adapter and codex digests
+#    acp_executable_sha256: <64 lowercase hex characters>
+#    models: [codex]                                           # model name "default" lets the adapter pick its advertised default
+#    acp_profile: {home: /absolute/path/to/isolated-codex-home, support_directory: /absolute/path/to/readonly-support}
+#    acp_egress_hosts: [chatgpt.com, auth.openai.com]
+#    acp_session_continuation: true
+#    acp_allow_write: true
+#    acp_read_options: {mode: agent-full-access, reasoning_effort: medium, fast-mode: "off"}
+#    acp_write_options: {mode: agent-full-access, reasoning_effort: medium, fast-mode: "off"}
+#    max_parallel: 1

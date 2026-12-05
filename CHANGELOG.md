@@ -9,6 +9,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 - Forward a model's `reasoning_effort` to OpenCode as the native model option `reasoningEffort` (the previous `--variant` route only covered low, medium and high and silently did nothing without a reasoning flag).
 - Report a run whose last model step ended at the output limit as the new `output_limit` error instead of an unclear protocol or tool failure. Rejected tool attempts remain technical failures even when a final answer follows.
 - Tell callers through the MCP initialize instructions that workers may have no shell.
+- Record ACP token usage from the prompt response (input, output, total, reasoning, cache read) in task metrics when the agent reports it, and report an exhausted subscription allowance as the non-retryable `acp_usage_limited` error.
+- Document the official Codex ACP adapter as an external subscription-backed delegated worker with an isolated ChatGPT login (`docs/rutherford.md`); disabled example added to `examples/frontierease.yaml`.
 
 ## [0.2.0] - 2026-12-04
 

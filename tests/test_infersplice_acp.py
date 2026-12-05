@@ -46,6 +46,9 @@ for line in sys.stdin:
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             time.sleep(20)
+        if prompt == "usage-limit":
+            send({"id": request["id"], "error": {"code": -32000, "message": "You've hit your usage limit. Try again later."}})
+            continue
         assert not os.environ.get("TEST_HOST_SECRET")
         assert os.environ["INFERSPLICE_DELEGATION_DEPTH"] == "1"
         assert Path("input.txt").read_text() == "test input"
@@ -230,3 +233,10 @@ async def test_acp_reports_required_official_authentication_without_agent_detail
     result = await service.execute("delegate", _args(workspace))
     assert result["error"] == {"code": "acp_auth_required"}
     assert "synthetic private sign-in detail" not in repr(result)
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"), reason="Linux bubblewrap required")
+async def test_acp_subscription_limit_fails_fast_with_a_specific_code(acp_service: tuple[Service, Path]) -> None:
+    service, workspace = acp_service
+    result = await service.execute("delegate", _args(workspace, "usage-limit"))
+    assert result["error"] == {"code": "acp_usage_limited"}

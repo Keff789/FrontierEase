@@ -4,7 +4,7 @@ FrontierEase uses the [reviewed Rutherford revision](https://github.com/chapmanj
 
 | Path | Provenance and role |
 | --- | --- |
-| `src/rutherford/` | Vendored Rutherford. The first import preserves its original files. The integration patches bound the ACP journal, preserve incomplete stop reasons, confirm advertised ACP options, and retain cancelled jobs until their cleanup completes. |
+| `src/rutherford/` | Vendored Rutherford. The first import preserves its original files. The integration patches bound the ACP journal, preserve incomplete stop reasons, confirm advertised ACP options, keep token usage reported on the prompt response, and retain cancelled jobs until their cleanup completes. |
 | `third-party/rutherford/tests/` and `test-support/` | Pinned upstream tests and their build and documentation fixtures. |
 | `src/frontierease/`, `benchmarks/`, and `tests/test_infersplice_*.py` | InferSplice components ported from the private functional reference, with integration changes reviewed separately. The legacy transport parser, its fixture corpus and the inherited coverage configuration were left out. The product coverage gate is configured in the new native package manifest. |
 | `src/frontierease/acp_runtime.py` and `cli_text.py` | New integration code. The ACP wrapper configures Rutherford under the product policy. The native CLI adapter reads assistant messages from the supported JSON event formats. |
@@ -35,6 +35,16 @@ Set `timeout_profile: development` to use a 600-second task budget, 60 seconds f
 ## Antigravity readiness
 
 Google documents `agy acp` for JSON-RPC over stdio and `agy acp --login` for official interactive sign-in. Use the unmodified runtime and its personal Google authentication, with a dedicated credential store and approved service allowlist. Keep API-key and cloud billing paths outside that profile. Discover available models, modes and thinking levels from the live ACP session before setting aliases or options. Use the official runtime as a coding agent under the [Antigravity terms](https://antigravity.google/terms). Confirm a read-only turn, an isolated coding task, session continuation and cancellation for the specific local configuration. [Official Antigravity ACP instructions](https://antigravity.google/docs/cli/acp)
+
+## Codex as a delegated ACP worker
+
+FrontierEase drives Codex through the official `@agentclientprotocol/codex-acp` adapter and the existing generic ACP runtime; there is no Codex-specific orchestration layer. Review and pin one adapter release (verified here: 2.13.0 with the bundled Codex 0.172.0), install it once with `npm install --ignore-scripts --save-exact` into a private prefix, copy `node_modules` into the read-only `support_directory`, and use a small launcher that checks the adapter and Codex digests, sets `CODEX_PATH` to the bundled binary and runs `node`. Nothing is downloaded during job execution.
+
+Authentication uses the official ChatGPT sign-in inside the dedicated profile home: run `HOME=<profile home> codex login --device-auth` once and approve the device code yourself. Do not copy tokens. The profile `.codex/config.toml` should set `forced_login_method = "chatgpt"`, `approval_policy = "never"`, disable subagents (`[agents] enabled = false`, `features.multi_agent = false`) and contain no MCP servers, so the worker cannot call FrontierEase again or reach the caller's configuration. The launcher environment has no API key, so there is no fallback to API billing; an exhausted allowance returns `acp_usage_limited` without retry.
+
+Discover models and options from the live session (`session/new` returns model IDs, `reasoning_effort`, `fast-mode` and `mode`). Keep a moderate `reasoning_effort` and `fast-mode: off`; avoid `ultra`, which enables native task delegation. Codex's own approvals and nested sandbox do not work inside the FrontierEase sandbox, so use `mode: agent-full-access` and rely on the outer sandbox: the workspace is mounted read-only unless the write is allowed, network access passes only the scoped proxy to the listed hosts, and permission prompts are denied.
+
+Codex as a primary MCP caller and Codex as a delegated worker draw on the same ChatGPT subscription allowance. They are not independent quotas. Place the worker in a scheduling group (for example `chatgpt-subscription`, limit 1) and prefer self-hosted workers for suitable work. The worker reports token usage on each prompt response; FrontierEase records it, but the subscription allowance itself is not observable.
 
 ## Verification and release
 
