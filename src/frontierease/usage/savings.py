@@ -162,9 +162,9 @@ def load_manifest(path: Path | str) -> dict[str, Any]:
 def _sum_token_categories(events: list[UsageEvent]) -> tuple[dict[str, int | None], int | None]:
     tokens: dict[str, int | None] = {}
     for cat, attr in _ALL_CATEGORIES:
-        vals = [getattr(e, attr) for e in events if getattr(e, attr) is not None]
+        vals: list[int] = [getattr(e, attr) for e in events if getattr(e, attr) is not None]
         tokens[cat] = sum(vals) if vals else None
-    primary_vals = [tokens[cat] for cat, _ in _PRIMARY_CATEGORIES if tokens[cat] is not None]
+    primary_vals: list[int] = [v for cat, _ in _PRIMARY_CATEGORIES if (v := tokens[cat]) is not None]
     total = sum(primary_vals) if primary_vals else None
     return tokens, total
 
@@ -388,7 +388,8 @@ def compute_savings(
         "pairs": pair_results,
         "version": manifest["version"],
     }
-    return _sort_keys_recursive(result)
+    sorted_result: dict[str, Any] = _sort_keys_recursive(result)
+    return sorted_result
 
 
 def _fmt_pct(rel: float | None) -> str:
@@ -446,6 +447,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--manifest", type=Path, default=None, help="path to pairs manifest JSON")
     parser.add_argument("--ledger", type=Path, default=None, help="path to usage.sqlite3")
+    parser.add_argument("--database", type=Path, default=None, help="telemetry database with worker tasks")
     parser.add_argument("--prices", type=Path, default=None, help="path to price catalog JSON")
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     return parser
@@ -492,6 +494,10 @@ def run_savings_cli(argv: list[str]) -> int:
 
     try:
         events = UsageLedger(ledger_path).events()
+        if args.database is not None:
+            from .report import _load_worker_events
+
+            events = events + _load_worker_events(args.database)
     except (OSError, sqlite3.Error, ValueError):
         print("Failed to read usage ledger.", file=sys.stderr)
         return 2

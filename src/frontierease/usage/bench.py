@@ -48,6 +48,8 @@ def _client_command(caller: str, mode: str, prompt: str, model: str | None, effo
     if mode == "treatment" and mcp:
         spec = json.loads(mcp.read_text())["mcpServers"]["frontierease"]
         command += ["-c", f'mcp_servers.frontierease.command="{spec["command"]}"']
+        # Non-interactive exec denies MCP calls that need approval; approve only this benchmark server.
+        command += ["-c", 'mcp_servers.frontierease.default_tools_approval_mode="approve"']
     if model:
         command += ["-c", f'model="{model}"']
     if effort:

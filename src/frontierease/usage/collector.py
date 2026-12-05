@@ -8,7 +8,7 @@ import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from .ledger import UsageLedger
 from .parsers_claude import parse_claude_otlp_logs, parse_claude_result
@@ -162,7 +162,7 @@ def make_server(
 
 
 class _Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         raise ValueError(message)
 
 

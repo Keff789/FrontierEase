@@ -24,6 +24,10 @@ def main() -> None:
         from .usage.report import main as report_main
 
         raise SystemExit(report_main(sys.argv[2:]))
+    if sys.argv[1:3] == ["usage", "bench"]:
+        from .usage.bench import main as bench_main
+
+        raise SystemExit(bench_main(sys.argv[3:]))
     if sys.argv[1:2] == ["usage"]:
         from .usage.collector import main as usage_main
 

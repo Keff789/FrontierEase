@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from frontierease.usage.otlp import iso_from_nanos
 from frontierease.usage.parsers_codex import parse_codex_exec_jsonl, parse_codex_otlp_logs
 
 FIXTURES = Path(__file__).parent / "fixtures" / "usage"

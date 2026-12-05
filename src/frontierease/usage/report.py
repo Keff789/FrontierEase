@@ -421,7 +421,8 @@ def build_report(
         "until": until,
         "worker_attribution": _attribute_workers(active, attribution_slack_s),
     }
-    return _sort_keys_recursive(report)
+    result: dict[str, Any] = _sort_keys_recursive(report)
+    return result
 
 
 def _fmt_num(val: Any) -> str:
@@ -564,7 +565,7 @@ def _add_common_options(target: argparse.ArgumentParser, *, suppress: bool = Fal
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    common = argparse.ArgumentParser(add_help=False)
+    common: Any = argparse.ArgumentParser(add_help=False)
     _add_common_options(common, suppress=False)
 
     parser = _ReportArgumentParser(prog="frontierease-usage", description="Report local LLM usage and cost")

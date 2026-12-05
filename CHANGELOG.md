@@ -11,6 +11,7 @@ All notable user-visible changes will be documented here. Releases follow Semant
 - Tell callers through the MCP initialize instructions that workers may have no shell.
 - Record ACP token usage from the prompt response (input, output, total, reasoning, cache read) in task metrics when the agent reports it, and report an exhausted subscription allowance as the non-retryable `acp_usage_limited` error.
 - Document the official Codex ACP adapter as an external subscription-backed delegated worker with an isolated ChatGPT login (`docs/rutherford.md`); disabled example added to `examples/frontierease.yaml`.
+- Add the local usage ledger, price catalog, Claude Code and Codex OTLP/JSON ingestion, loopback collector, `frontierease report` CLI, paired-benchmark runner and savings comparison (see `docs/usage-reporting.md`).
 
 ## [0.2.0] - 2026-12-04
 

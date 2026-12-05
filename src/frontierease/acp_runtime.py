@@ -280,7 +280,7 @@ async def run_local_acp(
             version = result.provenance.cli_version if result.provenance else None
             if not version or not re.fullmatch(r"[A-Za-z0-9._+-]{1,96}", version):
                 version = None
-            metrics: dict[str, Any] = {"backend_roundtrip_ms": result.duration_s * 1000}
+            metrics: Any = {"backend_roundtrip_ms": result.duration_s * 1000}
             cost = getattr(result, "cost", None)
             if cost is not None:
                 for name in ("input_tokens", "output_tokens", "total_tokens", "reasoning_tokens", "cache_read_tokens"):

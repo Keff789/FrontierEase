@@ -208,7 +208,7 @@ def estimate_cost(event: UsageEvent, catalog: Catalog) -> CostEstimate:
     if missing:
         return CostEstimate(amount_usd=None, kind="unknown", entry_id=entry.id, missing=missing)
 
-    breakdown = {cat: (tokens * float(entry.per_million[cat])) / 1_000_000.0 for cat, tokens in non_none}
+    breakdown = {cat: (tokens * float(entry.per_million[cat] or 0.0)) / 1_000_000.0 for cat, tokens in non_none}
     return CostEstimate(
         amount_usd=sum(breakdown.values()),
         kind=entry.kind,
