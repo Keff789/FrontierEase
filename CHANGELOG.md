@@ -4,6 +4,7 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Add the evaluation foundation: separate quality, timing, intervention and requirement-fidelity records with provenance, worker performance profiles, `report quality|workers|timing`, `usage record|contract`, isolated-profile benchmark arms with arm kinds, and a complexity-classified benchmark suite with a four-module L fixture (see `docs/usage-reporting.md`).
 - Add optional `first_token_timeout_seconds` on `EndpointConfig`/`ResolvedEndpoint`, incremental SSE first-token detection and `first_token` timeout diagnostics in the OpenCode relay, millisecond `options.timeout` in generated OpenCode configs, and documentation for slow self-hosted endpoint timeout profiles.
 - Replace the narrow user-instruction block with a shared, provider-independent delegation-first block in `scripts/instructions_block.py`, add `scripts/setup_codex.py` for `$CODEX_HOME/AGENTS.md`, and update `scripts/setup_claude.py` and setup documentation for idempotent updates and byte-exact removal.
 - Forward a model's `reasoning_effort` to OpenCode as the native model option `reasoningEffort` (the previous `--variant` route only covered low, medium and high and silently did nothing without a reasoning flag).

@@ -23,3 +23,47 @@ The price catalog (`prices.default.json`, schema `catalog_version: 1`) ships emp
 `frontierease report savings --manifest PAIRS.json [--database TELEMETRY.sqlite3]` compares measured paired arms. A claim needs both arms independently verified, the same caller/model/reasoning, and known baseline usage; otherwise the status is `no_verified_claim`. Negative savings are reported as negative. Historical estimates are excluded. `frontierease usage bench --spec SPEC.json` runs one arm (fresh copy of an equal snapshot, official non-interactive client with telemetry, independent acceptance command). Codex non-interactive runs need `mcp_servers.<name>.default_tools_approval_mode="approve"` for the benchmark server, otherwise MCP calls are denied.
 
 First measurement (one small task, `t4_multi`, five modules): Claude Code with FrontierEase used 65 % fewer output tokens and a lower client-reported cost, but total premium tokens were about equal because cached context dominates, and wall time was about 4.4 times longer. Codex with FrontierEase used more premium tokens than the baseline. Both arms passed the independent acceptance tests. One pair per caller is not a statistical result; small packages do not pay for the delegation overhead.
+
+## Evaluation (performance, quality, efficiency)
+
+Evaluation extends the usage ledger; it does not add a second task ledger. Five dimensions stay separate and
+are never merged into one score: premium tokens, financial cost, duration, result quality and energy/compute.
+Each value carries provenance (`measured`, `estimated`, `subjective`, `unknown`); a missing value is unknown,
+never zero. Aggregates are documented, deterministic and make no LLM call. Gate-failing results (mandatory
+requirements or security checks) are never preferable, whatever the other dimensions say.
+
+- **Quality observations** record the delegated worker result and, separately, the final (corrected) result:
+  correctness, completeness, acceptance and hidden tests, static analysis, security, scope, regressions, and a
+  disposition (`accepted`, `partial`, `rejected`, `not_evaluated`). A technically successful job is not a
+  correct artifact, and a corrected result is never credited as first-pass.
+- **Task contracts** (`frontierease usage contract`) hash an immutable specification (sha256) and list
+  mandatory and optional requirements. Requirement results are checked against the original contract and
+  failures are attributed (decomposition, missing requirement in delegation, worker defect, runtime/provider,
+  integration, primary correction).
+- **Interventions** (`frontierease usage record`) account rework by kind with tokens, time and cost, failed
+  attempts included.
+- **Timing** keeps client-side and server-side spans. Overlapping spans are merged by interval union, so
+  concurrent work is never double counted; reports show wall clock, critical path, overlap and effective
+  parallelism, plus percentiles when enough samples exist.
+- **Worker profiles** are keyed by the full worker configuration (provider, endpoint, model, version, runtime,
+  effort, limits, task category, complexity). Incompatible configurations are never merged; every profile
+  shows sample size, coverage and variability. Profiles are data for future routing policies; no routing
+  decision is made from them.
+
+```bash
+frontierease report quality [--by worker|model|runtime|task_category|complexity|project|caller|workflow|period] [--json|--csv]
+frontierease report workers [--json|--csv]      # comparative worker report
+frontierease report timing [--workflow ID] [--json|--csv]
+```
+
+API-equivalent cost is a price-catalog calculation, not money saved; prices come from an operator-supplied,
+versioned catalog.
+
+## Benchmark methodology
+
+Paired benchmarks run each arm in an isolated client home that keeps the official login but loads no
+FrontierEase instructions or tools, so the baseline is a genuine direct run. Arms carry a kind (direct
+sequential, native parallel, delegated) and share one specification, snapshot, model, effort, environment and
+hidden acceptance validator; cache differences are reported rather than hidden. Negative results are kept.
+Fixtures in `benchmarks/` carry a complexity class (XS to XL) derived from observable properties (files,
+independent packages, cross-file dependencies, requirements), never from generated size.
