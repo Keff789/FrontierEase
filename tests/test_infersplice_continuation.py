@@ -210,8 +210,7 @@ async def test_real_acp_stdio_loads_prior_session_in_a_new_process(tmp_path, res
     service = make_service(tmp_path)
     workspace = tmp_path / "work"
     script = workspace / "agent.py"
-    script.write_text(
-        """import json,sys
+    script.write_text("""import json,sys
 loaded = False
 for line in sys.stdin:
     req=json.loads(line)
@@ -231,8 +230,7 @@ for line in sys.stdin:
         result={'stopReason':'end_turn'}
     else: continue
     print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}),flush=True)
-""".replace("CAPABILITY", repr(resumable))
-    )
+""".replace("CAPABILITY", repr(resumable)))
     executable = Path("/usr/bin/python3").resolve()
     with executable.open("rb") as stream:
         pin = hashlib.file_digest(stream, "sha256").hexdigest()
