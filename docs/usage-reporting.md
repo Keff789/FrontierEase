@@ -119,3 +119,20 @@ delegation (heuristic: Codex logs give no tool timestamps), so the split is indi
 Mitigations in this release: compact `list_agents`, compact job results by default, and instructions to verify
 with deterministic checks instead of re-reading everything. Token counts are API usage, not subscription
 consumption.
+
+## Observed benchmark: L fixture (four independent modules, one run per arm)
+
+Claude Code (claude-opus-5-5), isolated profiles, identical snapshot and hidden validator. All three arms passed
+the validator on the first pass.
+
+| Arm | Wall clock | Requests | Output | Cache read | Client cost estimate | Workers |
+|---|---|---|---|---|---|---|
+| direct sequential | 23.0 s | 4 | 2,413 | 72,461 | 0.169 USD | none |
+| native parallel offered | 27.7 s | 4 | 3,001 | 72,440 | 0.185 USD | subagents not used |
+| FrontierEase | 211.5 s | 6 | 2,351 | 137,277 | 0.226 USD | one DeepSeek job, 24,583 tokens, 184 s |
+
+Negative result: for a task the premium model solves in four requests, delegation did not reduce premium output,
+nearly doubled cache reads, cost about a third more and took nine times longer. The caller sent all four modules
+as one package to one worker, so no parallel delegation happened; neither the native nor the FrontierEase arm
+used parallelism. One sample per arm supports no general claim. Delegation pays only when the delegated work is
+large relative to the coordination turns it costs.
