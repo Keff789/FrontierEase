@@ -28,7 +28,7 @@ _BODY_TEMPLATE = (
     "allowance of a Codex caller; Codex never delegates to Codex). Set allow_external=true only for non-confidential workspaces; never bypass data/workspace/provider policy.\n\n"
     "Use delegate_blocking for one package, or delegate_async then one wait_jobs call; never poll. "
     "Compact results; artifacts in approved workspaces.\n\n"
-    "Verify delegated changes independently (diff, tests, validators). Use deterministic tools for trivial "
+    "Verify delegated changes independently in few turns (diff, tests, validators); do not redo the work. Use deterministic tools for trivial "
     "tasks. No recursive delegation or uncontrolled retries; "
     "reassess/escalate after two failed corrections. Record outcomes, rework and available usage "
     "(unknown stays unknown). Optimize verified progress per premium token, not delegation count. "

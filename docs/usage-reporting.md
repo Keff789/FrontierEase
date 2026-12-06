@@ -94,3 +94,28 @@ arm, isolated client homes, same snapshot and hidden validator. Both arms passed
 Delegation halved premium output tokens but raised cache reads, saved about 5 % of the client-reported
 estimate and was 7.5 times slower, because the worker run dominates wall clock. A single sample supports
 no savings claim; variability needs repeats. Codex overhead decomposition is still open.
+
+## Premium overhead analysis (observations)
+
+Codex on `t4_multi`, one pair, per-request OpenTelemetry usage. Phases are assigned by request order around the
+delegation (heuristic: Codex logs give no tool timestamps), so the split is indicative.
+
+| Codex arm and phase | Requests | Uncached input | Cache read | Output (incl. reasoning) |
+|---|---|---|---|---|
+| direct: startup | 2 | 5,380 | 13,696 | 127 |
+| direct: work | 10 | 7,800 | 230,912 | 5,042 |
+| delegated: startup and discovery | 4 | 12,670 | 56,192 | 285 |
+| delegated: delegation prompt and wait | 4 | 4,001 | 113,408 | 1,145 |
+| delegated: result handling and verification | 14 | 5,503 | 456,192 | 4,912 |
+
+- Cache reads dominate. Every request re-reads the whole context, so the number of coordination turns drives
+  the cost; 22 instead of 12 requests produced 2.6 times the cache reads.
+- After the worker finished, Codex spent 14 small turns re-reading and checking files and produced about as much
+  output as the direct arm needed for the whole task. Verification, not delegation, was the main overhead.
+- Discovery cost about 7,000 extra uncached tokens, largely the former `list_agents` payload, which is now about
+  ten times smaller.
+- Claude Code (isolated pair, `t4_multi`): 9 instead of 6 requests and 75 % more cache reads, while output halved.
+
+Mitigations in this release: compact `list_agents`, compact job results by default, and instructions to verify
+with deterministic checks instead of re-reading everything. Token counts are API usage, not subscription
+consumption.

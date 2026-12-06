@@ -61,3 +61,17 @@ OpenCode handles tool calls and subsequent turns within the approved workspace. 
 Set `opencode_session_continuation: true` on an OpenCode agent to resume through its official native session option. A successful turn returns a single-use `session_handle` scoped to the current MCP connection, agent, model, selected endpoint, canonical workspace and write mode. Successful continuation returns a new handle. The handle can be used for up to one hour. The agent stores conversation data in a private per-session data directory. Each turn still gets fresh temporary configuration, cache and home directories. Keep continuation disabled when a local conversation copy is unsuitable. Failed and cancelled turns consume the handle. Confirmed idle state is removed on expiry or normal shutdown. If a process crashes before cleanup, its owner-private temporary state can remain on disk. Remove it only after confirming the corresponding worker and descendants have stopped.
 
 Reported token and cache counts remain optional. `output_tokens_per_second` divides reported output tokens by wall-clock backend round-trip time, which is an estimate of effective throughput. Hardware, energy, prefill, and decode rates require explicit mappings to the operator's existing monitoring sources. No metric names or units should be guessed from the model label.
+
+### Known limitations of self-hosted OpenCode workers (v0.3)
+
+Observed on the reference DeepSeek deployment (OpenCode 1.2.21, about 23 output tokens per second):
+
+- Large packages exceed the agent timeout. A roughly 400-line, nine-file package hit the 1,200-second agent
+  timeout twice: once with no edits, once with most edits written but not finished. Keep packages for slow
+  endpoints to one module and a few hundred output tokens, or raise `timeout_seconds` deliberately.
+- Intermittent tool failures remain (`cli_failed` with source `tool_event`). Unrecovered tool errors stay fatal
+  on purpose; recovered errors, such as the read-before-write guard, are reported as recovered and stay visible
+  in telemetry and evaluation records.
+- A timed-out run returns no tool trace, because the trace is parsed from the finished stream. Diagnose timeouts
+  from the workspace state and the endpoint logs instead.
+- Qwen (OpenCode) is reliable for small, synthetic or explicitly non-sensitive tasks only.
