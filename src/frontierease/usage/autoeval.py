@@ -330,6 +330,20 @@ def _sync_single_task(
             _rework_interventions(1, task_id=task.task_id, workflow_id=workflow_id, stamp=stable, kind=corrective_kind)
         )
     quality = _caller_quality(task.task_id, workflow_id, by_dimension)
+    if task.metrics.files_changed is not None:
+        quality.append(
+            QualityObservation(
+                subject="worker_result",
+                dimension="change_size",
+                workflow_id=workflow_id,
+                task_id=task.task_id,
+                value=float(task.metrics.files_changed),
+                basis="measured",
+                evidence_source="other",
+                evaluator="frontierease",
+                recorded_at=task.ended_at,
+            )
+        )
     if quality:
         store.replace_quality(quality)
     if interventions:

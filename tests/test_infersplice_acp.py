@@ -40,6 +40,7 @@ for line in sys.stdin:
         result = {"sessionId": "fixture"}
     elif method == "session/prompt":
         prompt = request["params"]["prompt"][0]["text"]
+        prompt = prompt.split("\\n\\nEnd your reply with at most 10 lines:", 1)[0]
         if prompt.startswith("timeout-descendant-"):
             subprocess.Popen(
                 [sys.executable, "-c", "import time; time.sleep(20)", prompt],

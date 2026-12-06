@@ -279,6 +279,7 @@ class AgentConfig(_CapableRecord):
     initialize_timeout_seconds: float = Field(default=30.0, gt=0, le=3600, allow_inf_nan=False)
     max_parallel: int = Field(default=1, ge=1, le=64)
     allowed_tasks: list[Literal["delegate"]] = Field(default_factory=_default_agent_tasks)
+    worker_report_contract: bool | None = None
 
     @field_validator("executable")
     @classmethod
@@ -385,6 +386,7 @@ class AppConfig(_Record):
     job_queue_timeout_seconds: float = Field(default=600.0, gt=0, le=3600, allow_inf_nan=False)
     job_wait_timeout_seconds: float = Field(default=600.0, gt=0, le=86400, allow_inf_nan=False)
     job_cleanup_timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
+    worker_report_contract: bool = True
 
     @model_validator(mode="before")
     @classmethod

@@ -54,6 +54,9 @@ _COUNTER_FIELDS = frozenset(
         "human_interventions",
         "safety_violations",
         "permission_violations",
+        "files_changed",
+        "lines_added",
+        "lines_removed",
     }
 )
 _TASK_FEEDBACK_TABLE_SQL = """CREATE TABLE task_feedback (
@@ -141,6 +144,9 @@ class TaskMetricsValues(TypedDict, total=False):
     human_interventions: int
     safety_violations: int
     permission_violations: int
+    files_changed: int
+    lines_added: int
+    lines_removed: int
 
 
 @dataclass(frozen=True)
@@ -170,6 +176,9 @@ class TaskMetrics:
     human_interventions: int | None = None
     safety_violations: int | None = None
     permission_violations: int | None = None
+    files_changed: int | None = None
+    lines_added: int | None = None
+    lines_removed: int | None = None
 
     def __post_init__(self) -> None:
         for field in fields(self):

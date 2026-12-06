@@ -124,6 +124,7 @@ def _write_fixture(path: Path, hidden: Path, host_namespace: str) -> None:
                 assert blocked.connect_ex(address) != 0
 
         prompt = sys.stdin.read()
+        prompt = prompt.split("\n\nEnd your reply with at most 10 lines:", 1)[0]
         assert prompt == "Synthetic local OpenCode stdio question"
         body = json.dumps({"model": "fixture-served-model", "messages": [{"role": "user", "content": prompt}], "stream": False})
         headers = dict(options["headers"])

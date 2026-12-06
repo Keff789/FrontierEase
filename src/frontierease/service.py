@@ -47,6 +47,8 @@ from .feedback import (
 from .scheduler import SharedScheduler
 from .telemetry import TaskMetrics, TelemetryStore
 from .worker_cleanup import Cleanup, current_cleanup, watch_workers
+from .workspace_changes import diff as diff_workspace_changes
+from .workspace_changes import snapshot as snapshot_workspace
 
 
 class OperationArguments(TypedDict, total=False):
@@ -118,6 +120,30 @@ class _Continuation:
 _SESSION_LIMIT = 100
 _SESSION_TTL_SECONDS = 3600.0
 _SESSION_HANDLE = re.compile(r"[0-9a-f]{48}")
+_WORKER_REPORT_CONTRACT_BODY = (
+    "End your reply with at most 10 lines:\n"
+    "CHANGED: files\n"
+    "CHECKS: commands run and results, or none (no shell)\n"
+    "OPEN: open issues or none\n"
+    "Do not repeat code."
+)
+WORKER_REPORT_CONTRACT_SUFFIX = "\n\n" + _WORKER_REPORT_CONTRACT_BODY
+
+
+def _with_report_contract(prompt: str, *, enabled: bool) -> str:
+    if not enabled or prompt.rstrip().endswith(_WORKER_REPORT_CONTRACT_BODY):
+        return prompt
+    return prompt + WORKER_REPORT_CONTRACT_SUFFIX
+
+
+async def _safe_snapshot(workspace: Path) -> Any:
+    """Inventory off the event loop; an inventory failure leaves changes unknown and never fails the task."""
+    try:
+        return await asyncio.shield(asyncio.to_thread(snapshot_workspace, workspace))
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - observational only
+        return None
 
 
 _queue_observations: ContextVar[list[float] | None] = ContextVar("queue_observations", default=None)
@@ -499,6 +525,7 @@ class Service:
         error = None
         error_class = None
         capability_match: dict[str, Any] = {}
+        changes_out: dict[str, Any] = {}
         session_handle = None
         try:
             if any(
@@ -531,7 +558,9 @@ class Service:
                 metrics = TaskMetrics(**ask_result.get("metrics", {}))
                 output = ask_result["result"]
             else:
-                result, session_handle = await self._delegate(args, agent, model, capability_match)
+                result, session_handle = await self._delegate(
+                    args, agent, model, capability_match, changes_out=changes_out
+                )
                 output = result.text
                 agent_version = result.agent_version
                 metrics = TaskMetrics(**result.metrics)
@@ -575,6 +604,17 @@ class Service:
             observations = _queue_observations.get()
             if observations:
                 metrics = replace(metrics or TaskMetrics(), queue_ms=sum(observations))
+            if changes_out and changes_out.get("files") is not None:
+                files_changed = changes_out.get("total_files")
+                lines_added = changes_out.get("lines_added")
+                lines_removed = changes_out.get("lines_removed")
+                if files_changed is not None or lines_added is not None or lines_removed is not None:
+                    metrics = replace(
+                        metrics or TaskMetrics(),
+                        files_changed=files_changed,
+                        lines_added=lines_added,
+                        lines_removed=lines_removed,
+                    )
             final = self.telemetry.finish_task(
                 record.task_id,
                 status=status,
@@ -587,6 +627,8 @@ class Service:
                 self._auto_evaluate(final.root_task_id)
         if capability_match:
             response["capability_match"] = capability_match
+        if changes_out:
+            response["changes"] = changes_out
         if session_handle is not None:
             response["session_handle"] = session_handle
             self._handle_workflow[session_handle] = workflow_id or record.task_id
@@ -608,6 +650,8 @@ class Service:
         agent: AgentConfig | None,
         model: ModelConfig | None,
         capability_match: dict[str, Any],
+        *,
+        changes_out: dict[str, Any] | None = None,
     ) -> tuple[cli.AgentResult, str | None]:
         if not agent or not agent.enabled:
             raise BackendError("agent_unavailable")
@@ -635,6 +679,14 @@ class Service:
             endpoint = resolve_endpoint(self.config, args["model"], allow_external=allow_external)
             timeout = min(timeout, endpoint.timeout_seconds)
         self._check_capabilities(args, "delegate", model, capability_match, agent)
+        contract_enabled = (
+            self.config.worker_report_contract
+            if agent.worker_report_contract is None
+            else agent.worker_report_contract
+        )
+        prompt = _with_report_contract(args["prompt"], enabled=contract_enabled)
+        if len(prompt.encode("utf-8")) > cli.MAX_PROMPT_BYTES:
+            raise BackendError("prompt_too_large")
         async with self._admit(limits, workspace, write, provider=model.provider):
             native = agent.backend == "opencode" and agent.opencode_session_continuation
             scope = self._session_scope(args, agent, model, endpoint)
@@ -650,11 +702,12 @@ class Service:
                 self._native_states[data_directory] = tracking
                 self._native_inflight.add(data_directory)
             started = time.perf_counter()
+            before_snapshot = await _safe_snapshot(workspace) if write else None
             try:
                 if data_directory is not None:
                     run = cli.run_agent(
                         agent,
-                        args["prompt"],
+                        prompt,
                         workspace,
                         write,
                         model,
@@ -664,11 +717,11 @@ class Service:
                         opencode_data_directory=data_directory,
                     )
                 elif resume_session_id is None:
-                    run = cli.run_agent(agent, args["prompt"], workspace, write, model, timeout, endpoint=endpoint)
+                    run = cli.run_agent(agent, prompt, workspace, write, model, timeout, endpoint=endpoint)
                 else:
                     run = cli.run_agent(
                         agent,
-                        args["prompt"],
+                        prompt,
                         workspace,
                         write,
                         model,
@@ -703,6 +756,10 @@ class Service:
                     ),
                 ) from None
             finally:
+                if before_snapshot is not None and changes_out is not None:
+                    after_snapshot = await _safe_snapshot(workspace)
+                    if after_snapshot is not None:
+                        changes_out.update(diff_workspace_changes(before_snapshot, after_snapshot).to_dict())
                 if data_directory is not None:
                     self._native_inflight.discard(data_directory)
                     if not any(item.data_directory == data_directory for item in self._sessions.values()):

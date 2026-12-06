@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
@@ -24,11 +25,55 @@ from rutherford.services.jobs import JobRecord, JobStore
 from .errors import BackendError
 from .service import OperationArguments, Service
 from .telemetry import TaskMetrics
+from .workspace_changes import MAX_REPORTED_FILES
 
 Execute = Callable[[str, OperationArguments], Awaitable[dict[str, Any]]]
 _RESULT_PREFIX = "infersplice_result:"
 _SUMMARY_LIMIT = 480
 _MAX_WAIT_SECONDS = 86400.0
+_REPORT_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?(CHANGED|CHECKS|OPEN)\s*:(.*)$")
+_MAX_REPORT_BLOCK_LINES = 10
+
+
+def _extract_report_block(output: str) -> str | None:
+    """Return the last CHANGED/CHECKS/OPEN self-report block (up to 10 lines), or None."""
+    lines = output.splitlines()
+    labels: dict[int, str] = {}
+    changed_indices: list[int] = []
+    for idx, line in enumerate(lines):
+        match = _REPORT_LINE_RE.match(line)
+        if match is not None:
+            label = match.group(1)
+            labels[idx] = label
+            if label == "CHANGED":
+                changed_indices.append(idx)
+    for c_idx in reversed(changed_indices):
+        k_idx: int | None = None
+        o_idx: int | None = None
+        limit = min(len(lines), c_idx + _MAX_REPORT_BLOCK_LINES)
+        for idx in range(c_idx + 1, limit):
+            label = labels.get(idx)
+            if label == "CHANGED":
+                break
+            if k_idx is None:
+                if label == "CHECKS":
+                    k_idx = idx
+            elif o_idx is None:
+                if label == "CHECKS":
+                    break
+                if label == "OPEN":
+                    o_idx = idx
+                    break
+        if k_idx is None or o_idx is None:
+            continue
+        end_idx = o_idx + 1
+        while end_idx < limit:
+            nxt = lines[end_idx].strip()
+            if not nxt or nxt.startswith("#"):
+                break
+            end_idx += 1
+        return "\n".join(line.strip() for line in lines[c_idx:end_idx] if line.strip())
+    return None
 
 
 class JobManager:
@@ -216,21 +261,43 @@ class JobManager:
         }[record.status]
         output = response.get("result")
         if record.status is JobStatus.SUCCEEDED and isinstance(output, str):
-            # A deterministic excerpt, not an additional model-generated summary.
-            summary = " ".join(output.split())
+            # Prefer the structured self-report block when present; otherwise fall back to a compact excerpt.
+            report_block = _extract_report_block(output)
+            summary = report_block if report_block is not None else " ".join(output.split())
             if len(summary) > _SUMMARY_LIMIT:
                 summary = summary[: _SUMMARY_LIMIT - 1].rstrip() + "…"
+        changes = response.get("changes")
+        changed_files: list[dict[str, Any]] | None = None
+        changed_files_truncated = False
+        changed_lines: dict[str, int | None] | None = None
+        changed_files_reason: str | None = None
+        if isinstance(changes, dict):
+            raw_files = changes.get("files")
+            if isinstance(raw_files, list):
+                sorted_files = sorted(raw_files, key=lambda item: item["path"])
+                changed_files = sorted_files[:MAX_REPORTED_FILES]
+                changed_files_truncated = bool(changes.get("truncated")) or len(sorted_files) > MAX_REPORTED_FILES
+                changed_lines = {
+                    "added": changes.get("lines_added"),
+                    "removed": changes.get("lines_removed"),
+                }
+            else:
+                reason = changes.get("reason")
+                changed_files_reason = reason if isinstance(reason, str) else None
         result: dict[str, Any] = {
             "ok": record.status not in {JobStatus.FAILED, JobStatus.CANCELLED},
             "job_id": record.job_id,
             "status": record.status.value,
             "summary": summary,
-            # Existing adapters do not independently inventory files or verify work.
-            "changed_files": None,
+            "changed_files": changed_files,
+            "changed_files_truncated": changed_files_truncated,
+            "changed_lines": changed_lines,
             "artifacts": [],
             "verification": "not_performed",
             "metrics": {key: value for key, value in response.get("metrics", {}).items() if value is not None},
         }
+        if changed_files_reason is not None:
+            result["changed_files_reason"] = changed_files_reason
         if "task_id" in response:
             result["task_id"] = response["task_id"]
         if "session_handle" in response:

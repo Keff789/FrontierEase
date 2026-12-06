@@ -33,7 +33,7 @@ never zero. Aggregates are documented, deterministic and make no LLM call. Gate-
 requirements or security checks) are never preferable, whatever the other dimensions say.
 
 - **Quality observations** record the delegated worker result and, separately, the final (corrected) result:
-  correctness, completeness, acceptance and hidden tests, static analysis, security, scope, regressions, and a
+  correctness, completeness, acceptance and hidden tests, static analysis, security, scope, regressions, `change_size` (measured `files_changed` from server-side write-job snapshots), and a
   disposition (`accepted`, `partial`, `rejected`, `not_evaluated`). A technically successful job is not a
   correct artifact, and a corrected result is never credited as first-pass.
 - **Task contracts** (`frontierease usage contract`) hash an immutable specification (sha256) and list

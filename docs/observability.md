@@ -6,7 +6,7 @@ FrontierEase should expose problems that would otherwise be hidden when one codi
 
 ## Signals and visibility
 
-Correlate MCP request, task, attempt and observable child operations using trace/task/parent IDs. Record tool, caller (when known), selected model/provider/runtime and versions, task category, timestamps, monotonic durations, queue time, API/CLI latency, first-token latency, generation rate, token usage categories, observed tool calls, retries, fallback, exit status, timeout and policy denial where available. Mark each measurement as observed, estimated or unavailable; identify its source. External CLIs may not expose inner calls or caller token use. Avoid double counting parent aggregates and child usage. Do not report unobserved internals as facts. MCP stdio must remain protocol-only on stdout.
+Correlate MCP request, task, attempt and observable child operations using trace/task/parent IDs. Record tool, caller (when known), selected model/provider/runtime and versions, task category, timestamps, monotonic durations, queue time, API/CLI latency, first-token latency, generation rate, token usage categories, observed tool calls, server-measured workspace change counters (`files_changed`, `lines_added`, `lines_removed` on write delegations), retries, fallback, exit status, timeout and policy denial where available. Mark each measurement as observed, estimated or unavailable; identify its source. External CLIs may not expose inner calls or caller token use. Avoid double counting parent aggregates and child usage. Do not report unobserved internals as facts. MCP stdio must remain protocol-only on stdout.
 
 Distinguish these independent outcomes:
 
