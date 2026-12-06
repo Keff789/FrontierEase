@@ -640,6 +640,13 @@ class EvaluationStore:
         """Insert quality observations idempotently; return (inserted, duplicates)."""
         return self._insert_many(_INSERT_QUALITY_SQL, [_quality_to_row(item) for item in items])
 
+    def replace_quality(self, items: Iterable[QualityObservation]) -> None:
+        """Upsert quality observations so a superseding report replaces the earlier value for the same key."""
+        rows = [_quality_to_row(item) for item in items]
+        if rows:
+            with self._connect() as conn:
+                conn.executemany(_INSERT_QUALITY_SQL.replace("INSERT OR IGNORE", "INSERT OR REPLACE", 1), rows)
+
     def add_disposition(self, r: ResultDisposition) -> tuple[int, int]:
         """Insert a result disposition idempotently; return (inserted, duplicates)."""
         return self._insert_many(_INSERT_DISPOSITION_SQL, [_disposition_to_row(r)])

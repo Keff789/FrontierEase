@@ -66,6 +66,7 @@ async def main() -> None:
                 "list_models",
                 "list_providers",
                 "report_feedback",
+                "review_task",
                 "report_issue",
             }
             for tool, field in (("list_models", "models"), ("list_agents", "agents"), ("list_providers", "providers")):

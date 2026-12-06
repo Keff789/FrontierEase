@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from importlib.metadata import version
 from typing import Any, Callable, cast
 
@@ -12,9 +13,17 @@ from mcp.types import CallToolResult, TextContent, Tool
 
 from .capabilities import REQUIREMENTS_SCHEMA
 from .errors import BackendError
-from .feedback import ENUM_VALUES, FEEDBACK_DIMENSIONS, ISSUE_BASES, ISSUE_CATEGORIES, ISSUE_COMPONENTS, ISSUE_STATES
+from .feedback import (
+    ENUM_VALUES,
+    FEEDBACK_DIMENSIONS,
+    ISSUE_BASES,
+    ISSUE_CATEGORIES,
+    ISSUE_COMPONENTS,
+    ISSUE_STATES,
+    FeedbackDimension,
+)
 from .jobs import JobManager
-from .service import FeedbackArguments, IssueArguments, OperationArguments, Service
+from .service import FeedbackArguments, IssueArguments, OperationArguments, ReviewArguments, Service
 
 IDENTIFIER = {"type": "string", "minLength": 1, "maxLength": 128}
 PROMPT = {"type": "string", "minLength": 1, "maxLength": 65536}
@@ -133,8 +142,30 @@ _feedback_tool = _tool(
     ("task_id", "dimension"),
 )
 _feedback_tool.inputSchema["oneOf"] = [{"required": ["value"]}, {"required": ["count"]}]
+_REVIEW_ENUM_DIMENSIONS: tuple[FeedbackDimension, ...] = (
+    "caller_evaluation",
+    "requirement_completeness",
+    "independent_tests",
+    "corrective_actor",
+    "final_quality",
+)
+_REVIEW_COUNT_DIMENSIONS = ("retries", "rework")
+_review_tool = _tool(
+    "review_task",
+    "Record structured quality, completeness, test, correction and rework feedback for a finished task in one call.",
+    {
+        "task_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+        **{dim: {"type": "string", "enum": list(ENUM_VALUES[dim])} for dim in _REVIEW_ENUM_DIMENSIONS},
+        **{dim: {"type": "integer", "minimum": 0, "maximum": 2**63 - 1} for dim in _REVIEW_COUNT_DIMENSIONS},
+    },
+    ("task_id",),
+)
+_review_tool.inputSchema["anyOf"] = [
+    {"required": [dim]} for dim in (*_REVIEW_ENUM_DIMENSIONS, *_REVIEW_COUNT_DIMENSIONS)
+]
 TOOLS += [
     _feedback_tool,
+    _review_tool,
     _tool(
         "report_issue",
         "Record a caller-reported symptom or hypothesis for a finished local task; no raw details are accepted.",
@@ -181,6 +212,13 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
 
     async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
         # The default SDK validation error can echo a failing prompt, field or value.
+        if getattr(service, "caller", "") is None:
+            try:
+                client = server.request_context.session.client_params
+                service.caller = client.clientInfo.name[:64] if client is not None else None
+            except Exception:  # noqa: BLE001 - caller identity is optional metadata
+                pass
+        wait_started = time.time() * 1000
         try:
             if name not in validators or not validators[name].is_valid(arguments):
                 raise BackendError("invalid_arguments")
@@ -192,6 +230,8 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
                 )
             elif name == "report_feedback":
                 result = service.report_feedback(cast(FeedbackArguments, arguments))
+            elif name == "review_task":
+                result = service.review_task(cast(ReviewArguments, arguments))
             elif name == "report_issue":
                 result = service.report_issue(cast(IssueArguments, arguments))
             elif name in {"delegate_async", "delegate_blocking"}:
@@ -211,6 +251,12 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
                 result = await manager.result(arguments["job_id"], verbose=arguments.get("verbose", False))
             else:
                 result = await service.execute(name, cast(OperationArguments, arguments))
+            if name in {"delegate_blocking", "wait_job", "wait_jobs"}:
+                finished = result.get("jobs", [result])
+                task_ids = [job["task_id"] for job in finished if isinstance(job.get("task_id"), str)]
+                record_wait = getattr(service, "record_blocking_wait", None)
+                if record_wait is not None:
+                    record_wait(task_ids, wait_started, time.time() * 1000)
         except asyncio.CancelledError:
             raise
         except BackendError as exc:

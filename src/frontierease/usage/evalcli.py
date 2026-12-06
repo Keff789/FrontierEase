@@ -144,9 +144,26 @@ def main(argv: list[str] | None = None) -> int:
     contract = sub.add_parser("contract", add_help=False)
     contract.add_argument("spec", type=Path)
     contract.add_argument("--requirements", type=Path)
+    sync = sub.add_parser("sync", add_help=False)
+    sync.add_argument("--telemetry", type=Path)
+    sync.add_argument("--ledger", type=Path)
+    sync.add_argument("--caller")
+    sync.add_argument("--project")
     try:
         args = parser.parse_args(argv)
-        if args.command == "record":
+        if args.command == "sync":
+            from frontierease.telemetry import TelemetryStore, default_database_path
+
+            from .autoeval import sync_telemetry
+
+            telemetry_path = args.telemetry or Path(default_database_path())
+            if not telemetry_path.is_file():
+                raise ValueError("telemetry database not found")
+            counts = sync_telemetry(TelemetryStore(telemetry_path),
+                                    EvaluationStore(args.ledger or telemetry_path.parent / "usage.sqlite3"),
+                                    caller=args.caller, project_id=args.project)
+            print(json.dumps(counts, sort_keys=True))
+        elif args.command == "record":
             counts = record_document(load_document(args.file), EvaluationStore(args.ledger or _default_ledger()))
             print(json.dumps(counts, sort_keys=True))
         elif args.command == "contract":

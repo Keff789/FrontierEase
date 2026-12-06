@@ -170,20 +170,24 @@ def summarize_timing(spans: list[TimeSpan], workflow_id: str | None = None) -> d
     client_spans = [span for span in validated if span.side == "client"]
     server_spans = [span for span in validated if span.side == "server"]
 
-    workflow_spans = [span for span in client_spans if span.kind == "workflow"]
+    # Client spans describe the caller's view. Without them (everyday MCP use records only what the FrontierEase
+    # server observes) the server spans are summarized instead and labelled as such; the two are never mixed.
+    view = client_spans or server_spans
+    view_side = "client" if client_spans else ("server" if server_spans else None)
+    workflow_spans = [span for span in view if span.kind == "workflow"]
     if len(workflow_spans) == 1:
         wall_ms: float | None = workflow_spans[0].end_ms - workflow_spans[0].start_ms
         wall_basis: str | None = "measured"
-    elif client_spans:
-        wall_ms = union_ms(client_spans)
-        wall_basis = "derived"
+    elif view:
+        wall_ms = union_ms(view)
+        wall_basis = "derived" if view_side == "client" else "server_derived"
     else:
         wall_ms = None
         wall_basis = None
 
-    worker_spans = [span for span in client_spans if span.kind == "worker_execution"]
+    worker_spans = [span for span in view if span.kind == "worker_execution"]
     worker_execution = _worker_execution(worker_spans)
-    critical_path_ms = _critical_path(client_spans)
+    critical_path_ms = _critical_path(view)
     idle_ms = wall_ms - critical_path_ms if wall_ms is not None and critical_path_ms is not None else None
 
     return {
@@ -192,6 +196,7 @@ def summarize_timing(spans: list[TimeSpan], workflow_id: str | None = None) -> d
         "server": _side_section(server_spans),
         "workflow_wall_ms": wall_ms,
         "workflow_wall_basis": wall_basis,
+        "view_side": view_side,
         "worker_execution": worker_execution,
         "critical_path_ms": critical_path_ms,
         "idle_ms": idle_ms,

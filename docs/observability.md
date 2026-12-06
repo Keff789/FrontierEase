@@ -31,6 +31,7 @@ Proposed tools (names and schemas subject to implementation review):
 | Tool | Purpose |
 | --- | --- |
 | report_feedback | Attach structured acceptance, rework and verification evidence to an existing task |
+| review_task | Record structured initial/final quality, completeness, independent tests, corrective actor and rework in one atomic call |
 | report_issue | Report a bounded, sanitized problem and possible improvement |
 | get_task_trace | Retrieve authorized, redacted task/attempt history |
 | get_diagnostics | Group recurring failure signatures and capability gaps |

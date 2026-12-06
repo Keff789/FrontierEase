@@ -7,6 +7,9 @@ from types import SimpleNamespace
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.shared.memory import create_connected_server_and_client_session
+
+from infersplice import mcp_server
 
 from infersplice.cli import AgentResult
 from infersplice.config import AppConfig
@@ -209,6 +212,7 @@ async def test_stdio_protocol_and_sanitized_error_without_provider(tmp_path):
             "list_models",
             "list_providers",
             "report_feedback",
+            "review_task",
             "report_issue",
         }
         for name, key in [("list_providers", "providers"), ("list_models", "models"), ("list_agents", "agents")]:
@@ -228,3 +232,82 @@ async def test_stdio_protocol_and_sanitized_error_without_provider(tmp_path):
 def test_server_import_avoids_upstream_dotenv_initialization(tmp_path):
     code = "import sys; import infersplice.__main__; assert 'utils.env' not in sys.modules"
     subprocess.run([sys.executable, "-I", "-c", code], cwd=tmp_path, check=True, timeout=10)
+
+
+@pytest.mark.asyncio
+async def test_review_task_mcp_records_atomically_and_enforces_owner_and_schema(tmp_path):
+    svc = make_service(tmp_path)
+    other_svc = make_service(tmp_path)
+    own = svc.telemetry.start_task(backend="mock", owner_id=svc._owner_id)
+    svc.telemetry.finish_task(own.task_id, status="completed")
+    foreign = other_svc.telemetry.start_task(backend="mock", owner_id=other_svc._owner_id)
+    other_svc.telemetry.finish_task(foreign.task_id, status="completed")
+    ownerless = svc.telemetry.start_task(backend="mock")
+    svc.telemetry.finish_task(ownerless.task_id, status="completed")
+
+    server = mcp_server.make_server(svc)
+    async with create_connected_server_and_client_session(server) as client:
+        invalid_cases = [
+            {"task_id": own.task_id},
+            {"task_id": own.task_id, "verifier_verdict": "passed"},
+            {"task_id": own.task_id, "final_quality": "invalid_value"},
+            {"task_id": own.task_id, "retries": True},
+            {"task_id": own.task_id, "rework": -1},
+        ]
+        for payload in invalid_cases:
+            res = await client.call_tool("review_task", payload)
+            assert res.isError
+            assert json.loads(res.content[0].text) == {"ok": False, "error": {"code": "invalid_arguments"}}
+
+        for bad_id in ("f" * 32, foreign.task_id, ownerless.task_id):
+            res = await client.call_tool("review_task", {"task_id": bad_id, "final_quality": "accepted"})
+            assert res.isError
+            assert json.loads(res.content[0].text) == {"ok": False, "error": {"code": "unknown_task"}}
+
+        ok = await client.call_tool(
+            "review_task",
+            {
+                "task_id": own.task_id,
+                "caller_evaluation": "partially_accepted",
+                "requirement_completeness": "partial",
+                "independent_tests": "passed",
+                "corrective_actor": "primary_agent",
+                "final_quality": "accepted",
+                "retries": 1,
+                "rework": 2,
+            },
+        )
+        assert not ok.isError
+        body = json.loads(ok.content[0].text)
+        assert body["ok"] is True and body["authority"] == "caller_reported"
+        assert {item["dimension"]: item["value"] for item in body["recorded"]} == {
+            "caller_evaluation": "partially_accepted",
+            "requirement_completeness": "partial",
+            "independent_tests": "passed",
+            "corrective_actor": "primary_agent",
+            "final_quality": "accepted",
+            "retries": 1,
+            "rework": 2,
+        }
+
+        second = svc.telemetry.start_task(backend="mock", owner_id=svc._owner_id)
+        svc.telemetry.finish_task(second.task_id, status="completed")
+        rf = await client.call_tool(
+            "report_feedback",
+            {"task_id": second.task_id, "dimension": "caller_evaluation", "value": "accepted"},
+        )
+        assert not rf.isError
+
+        # Conflicting dimension in a batch must roll back every dimension in that call.
+        conflict = await client.call_tool(
+            "review_task",
+            {
+                "task_id": second.task_id,
+                "final_quality": "rejected",
+                "caller_evaluation": "rejected",
+            },
+        )
+        assert conflict.isError
+        assert json.loads(conflict.content[0].text) == {"ok": False, "error": {"code": "feedback_rejected"}}
+        second_dims = [r.dimension for r in svc.telemetry.list_feedback() if r.task_id == second.task_id]
+        assert second_dims == ["caller_evaluation"]

@@ -117,8 +117,9 @@ def test_invalid_mode_flags_rejected(profile, args):
 
 def test_block_length_and_sanitization():
     block = setup.instruction_text("", "frontierease", False)
-    assert len(block) < 1900
+    assert len(block) < 2300
     assert "## FrontierEase delegation" in block
+    assert "review_task" in block
     assert "/home/" not in block
     assert "infersplice" not in block.lower()
     assert "http" not in block.lower()

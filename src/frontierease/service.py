@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import time
 from collections import Counter, OrderedDict
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
@@ -72,6 +72,28 @@ class FeedbackArguments(TypedDict, total=False):
     count: int
 
 
+class ReviewArguments(TypedDict, total=False):
+    task_id: Required[str]
+    caller_evaluation: FeedbackEnumValue
+    requirement_completeness: FeedbackEnumValue
+    independent_tests: FeedbackEnumValue
+    corrective_actor: FeedbackEnumValue
+    final_quality: FeedbackEnumValue
+    retries: int
+    rework: int
+
+
+_REVIEW_DIMENSIONS: tuple[FeedbackDimension, ...] = (
+    "caller_evaluation",
+    "requirement_completeness",
+    "independent_tests",
+    "corrective_actor",
+    "final_quality",
+    "retries",
+    "rework",
+)
+
+
 class IssueArguments(TypedDict, total=False):
     task_id: Required[str]
     category: Required[IssueCategory]
@@ -111,6 +133,54 @@ class Service:
         self._native_inflight: set[Path] = set()
         self._session_timer: asyncio.TimerHandle | None = None
         self._closed = False
+        self.caller: str | None = None  # MCP client name, set by the transport when known
+        # Session continuations stay in the workflow of their first task (bounded like the session table).
+        self._handle_workflow: OrderedDict[str, str] = OrderedDict()
+        self._workflow_overrides: OrderedDict[str, str] = OrderedDict()
+
+    def _auto_evaluate(self, root_task_id: str) -> None:
+        """Mirror finished tasks and caller feedback into the evaluation store next to the telemetry database.
+
+        Best effort and local only: it never fails or delays a task by more than one SQLite write, makes no model
+        call, and can be disabled with FRONTIEREASE_AUTO_EVALUATION=0.
+        """
+        if os.environ.get("FRONTIEREASE_AUTO_EVALUATION", "1") == "0":
+            return
+        try:
+            from .usage.autoeval import sync_telemetry
+            from .usage.evalstore import EvaluationStore
+
+            store = EvaluationStore(self.telemetry.path.parent / "usage.sqlite3")
+            sync_telemetry(self.telemetry, store, caller=self.caller, root_task_id=root_task_id,
+                           workflow_overrides=self._workflow_overrides)
+        except Exception:  # noqa: BLE001 - evaluation is observational and must never break delegation
+            return
+
+    def record_blocking_wait(self, task_ids: list[str], start_ms: float, end_ms: float) -> None:
+        """Record one caller blocking wait (delegate_blocking, wait_job, wait_jobs) per affected workflow.
+
+        The wait is measured at the server; overlapping waits of one workflow are merged by the timing report, never
+        summed. Unfinished jobs have no task yet and contribute nothing.
+        """
+        if os.environ.get("FRONTIEREASE_AUTO_EVALUATION", "1") == "0" or end_ms <= start_ms:
+            return
+        try:
+            from .usage.evalstore import EvaluationStore
+            from .usage.evaluation import TimeSpan
+
+            store = EvaluationStore(self.telemetry.path.parent / "usage.sqlite3")
+            spans = []
+            for workflow in sorted({self._workflow_of(task_id) for task_id in task_ids}):
+                spans.append(TimeSpan(kind="primary_blocking_wait", start_ms=start_ms, end_ms=end_ms, side="server",
+                                      workflow_id=workflow, basis="measured"))
+            store.add_spans(spans)
+        except Exception:  # noqa: BLE001 - observational only
+            return
+
+    def _workflow_of(self, task_id: str) -> str:
+        if task_id in self._workflow_overrides:
+            return self._workflow_overrides[task_id]
+        return self.telemetry.get_task(task_id).root_task_id
 
     def report_feedback(self, arguments: FeedbackArguments) -> dict[str, Any]:
         if arguments["dimension"] == "verifier_verdict":
@@ -126,7 +196,29 @@ class Service:
             raise BackendError("unknown_task") from None
         except (ValueError, TypeError):
             raise BackendError("feedback_rejected") from None
+        self._auto_evaluate(record.root_task_id)
         return {"ok": True, "authority": "caller_reported", "feedback": record.to_dict()}
+
+    def review_task(self, arguments: ReviewArguments) -> dict[str, Any]:
+        if not isinstance(arguments, Mapping) or "task_id" not in arguments:
+            raise BackendError("invalid_arguments")
+        args: Mapping[str, Any] = arguments
+        if set(args) - {"task_id", *_REVIEW_DIMENSIONS} or not any(
+            dimension in args for dimension in _REVIEW_DIMENSIONS
+        ):
+            raise BackendError("invalid_arguments")
+        try:
+            observations = [
+                Feedback(dimension, args[dimension]) for dimension in _REVIEW_DIMENSIONS if dimension in args
+            ]
+            records = self.telemetry.attach_feedback_batch(args["task_id"], observations, owner_id=self._owner_id)
+        except KeyError:
+            raise BackendError("unknown_task") from None
+        except (ValueError, TypeError):
+            raise BackendError("feedback_rejected") from None
+        if records:
+            self._auto_evaluate(records[0].root_task_id)
+        return {"ok": True, "authority": "caller_reported", "recorded": [record.to_dict() for record in records]}
 
     def report_issue(self, arguments: IssueArguments) -> dict[str, Any]:
         try:
@@ -385,6 +477,12 @@ class Service:
             model_version=model.version if model else None,
             owner_id=self._owner_id,
         )
+        handle_in = args.get("session_handle")
+        workflow_id = self._handle_workflow.get(handle_in, record.task_id) if isinstance(handle_in, str) else None
+        if workflow_id is not None and workflow_id != record.task_id:
+            self._workflow_overrides[record.task_id] = workflow_id
+            while len(self._workflow_overrides) > 4 * _SESSION_LIMIT:
+                self._workflow_overrides.popitem(last=False)
         metrics = None
         agent_version = None
         status = "failed"
@@ -475,10 +573,16 @@ class Service:
                 agent_version=agent_version,
                 diagnostics=diagnostics,
             )
+            if status == "cancelled":  # the normal path below is skipped while cancellation propagates
+                self._auto_evaluate(final.root_task_id)
         if capability_match:
             response["capability_match"] = capability_match
         if session_handle is not None:
             response["session_handle"] = session_handle
+            self._handle_workflow[session_handle] = workflow_id or record.task_id
+            while len(self._handle_workflow) > _SESSION_LIMIT:
+                self._handle_workflow.popitem(last=False)
+        self._auto_evaluate(final.root_task_id)
         return {
             **response,
             "task_id": record.task_id,

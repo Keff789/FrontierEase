@@ -31,7 +31,9 @@ _BODY_TEMPLATE = (
     "Verify delegated changes independently (diff, tests, validators). Use deterministic tools for trivial "
     "tasks. No recursive delegation or uncontrolled retries; "
     "reassess/escalate after two failed corrections. Record outcomes, rework and available usage "
-    "(unknown stays unknown). Optimize verified progress per premium token, not delegation count.\n"
+    "(unknown stays unknown). Optimize verified progress per premium token, not delegation count. "
+    "After independently reviewing substantial delegated work, call review_task once with initial quality, "
+    "whether and who made corrections, and independent test result. Never treat a missing review as success.\n"
 )
 
 
