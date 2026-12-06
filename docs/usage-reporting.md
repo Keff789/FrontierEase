@@ -18,6 +18,8 @@ Token categories are normalized to non-overlapping parts (uncached input, cache 
 
 The price catalog (`prices.default.json`, schema `catalog_version: 1`) ships empty. Add operator-supplied entries with source, effective dates and per-category prices; without a price the API-equivalent cost is unknown, never partial.
 
+For the execution details behind an individual timeout, run `python -m frontierease.telemetry diagnostics --task-id TASK_ID`. Native CLI attempts include a bounded history of tool names, statuses and error categories. See [observability](observability.md).
+
 ## Savings
 
 `frontierease report savings --manifest PAIRS.json [--database TELEMETRY.sqlite3]` compares measured paired arms. A claim needs both arms independently verified, the same caller/model/reasoning, and known baseline usage; otherwise the status is `no_verified_claim`. Negative savings are reported as negative. Historical estimates are excluded. `frontierease usage bench --spec SPEC.json` runs one arm (fresh copy of an equal snapshot, official non-interactive client with telemetry, independent acceptance command). Codex non-interactive runs need `mcp_servers.<name>.default_tools_approval_mode="approve"` for the benchmark server, otherwise MCP calls are denied.

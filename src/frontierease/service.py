@@ -32,6 +32,7 @@ from .capabilities import (
     operation_layer,
 )
 from .config import AgentConfig, AppConfig, ModelConfig, ResolvedEndpoint, resolve_endpoint, resolve_model_name
+from .debug_trace import capture_tool_trace
 from .diagnostics import TimeoutCapture, capture_timeouts, record_timeout
 from .endpoint_probes import probe_endpoint
 from .errors import BackendError
@@ -581,15 +582,16 @@ class Service:
                 metrics = TaskMetrics(**ask_result.get("metrics", {}))
                 output = ask_result["result"]
             else:
-                result, session_handle = await self._delegate(
-                    args,
-                    agent,
-                    model,
-                    capability_match,
-                    changes_out=changes_out,
-                    verification_out=verification_out,
-                    verification_metrics=verification_metrics,
-                )
+                with capture_tool_trace(record.task_id):
+                    result, session_handle = await self._delegate(
+                        args,
+                        agent,
+                        model,
+                        capability_match,
+                        changes_out=changes_out,
+                        verification_out=verification_out,
+                        verification_metrics=verification_metrics,
+                    )
                 output = result.text
                 agent_version = result.agent_version
                 metrics = TaskMetrics(**result.metrics)

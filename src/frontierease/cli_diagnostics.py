@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
+from .debug_trace import write_tool_trace
 from .errors import BackendError
 
 CLI_BACKENDS = frozenset({"codex", "opencode"})
@@ -51,10 +53,61 @@ CLI_FINISH_KINDS = frozenset(
     {"stop", "tool-calls", "length", "content-filter", "error", "turn.completed", "turn.failed", "other"}
 )
 CLI_TOOL_STATES = frozenset({"completed", "error", "running", "pending", "other"})
+CLI_TOOL_EVENT_STATES = CLI_TOOL_STATES | {"recovered"}
 CLI_STDERR_SHAPES = frozenset({"empty", "text", "json", "mixed", "unavailable"})
 MAX_COUNTER = 2**31 - 1
 MAX_LINE_BYTES = 2 * 1024 * 1024
+MAX_RECENT_TOOLS = 32
+TOOL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+TOOL_ERROR_PATTERNS = {
+    name: re.compile(pattern, re.IGNORECASE)
+    for name, pattern in (
+        ("read_before_write", r"\bmust read (?:the )?file\b|\bread[- ]before[- ]writ(?:e|ing)\b"),
+        ("file_not_found", r"\b(?:file not found|no such file or directory|enoent)\b"),
+        ("permission", r"\b(?:permission denied|access denied|not permitted|eacces|eperm)\b"),
+        (
+            "invalid_arguments",
+            r"\b(?:invalid (?:tool )?(?:arguments?|parameters?|input)|validation error|schema mismatch)\b",
+        ),
+        ("edit_mismatch", r"\b(?:old[_ ]?(?:string|text)|(?:exact )?match(?:ing text)? not found|edit mismatch)\b"),
+        ("timeout", r"\b(?:timed? out|timeout|etimedout|deadline exceeded)\b"),
+    )
+}
+TOOL_ERROR_CATEGORIES = frozenset(TOOL_ERROR_PATTERNS) | {"other"}
+ITEM_TOOL_TYPES = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search", "collab_tool_call"})
 Counts = tuple[tuple[str, int], ...]
+ToolEvent = tuple[str | None, str, str | None]
+
+
+def _tool_name(value: object) -> str | None:
+    return value if isinstance(value, str) and TOOL_IDENTIFIER.fullmatch(value) else None
+
+
+def tool_error_category(error: str | None) -> str | None:
+    if not error:
+        return None
+    return next((name for name, pattern in TOOL_ERROR_PATTERNS.items() if pattern.search(error)), "other")
+
+
+def _validate_recent_tools(value: object) -> tuple[ToolEvent, ...] | None:
+    if value is None:
+        return None
+    if not isinstance(value, (tuple, list)) or len(value) > MAX_RECENT_TOOLS:
+        raise ValueError("Invalid recent CLI tools")
+    events: list[ToolEvent] = []
+    for event in value:
+        if not isinstance(event, (tuple, list)) or len(event) != 3:
+            raise ValueError("Invalid recent CLI tool")
+        tool, status, category = event
+        if (
+            (tool is not None and _tool_name(tool) is None)
+            or not isinstance(status, str)
+            or status not in CLI_TOOL_EVENT_STATES
+            or (category is not None and (not isinstance(category, str) or category not in TOOL_ERROR_CATEGORIES))
+        ):
+            raise ValueError("Invalid recent CLI tool")
+        events.append((tool, status, category))
+    return tuple(events)
 
 
 def _counts(value: object, allowed: frozenset[str]) -> Counts:
@@ -97,6 +150,7 @@ class CLIObservation:
     output_complete: bool = False
     cleanup_requested: bool = False
     elapsed_ms: float = 0.0
+    recent_tools: tuple[ToolEvent, ...] | None = None
 
     def __post_init__(self) -> None:
         for value, allowed in (
@@ -140,10 +194,11 @@ class CLIObservation:
             ("tool_state_counts", CLI_TOOL_STATES),
         ):
             object.__setattr__(self, name, _counts(getattr(self, name), allowed))
+        object.__setattr__(self, "recent_tools", _validate_recent_tools(self.recent_tools))
 
 
 class CLIStreamCapture:
-    """Count bounded pipe data incrementally, retaining only an unfinished line."""
+    """Count bounded pipe data incrementally and retain a short sanitized tool history."""
 
     def __init__(self, backend: str, stage: str) -> None:
         self.backend, self.stage = backend, stage
@@ -159,7 +214,60 @@ class CLIStreamCapture:
         self._events: Counter[str] = Counter()
         self._finishes: Counter[str] = Counter()
         self._tools: Counter[str] = Counter()
+        self._recent_tools: deque[ToolEvent] = deque(maxlen=MAX_RECENT_TOOLS)
         self._stderr_json = self._stderr_text = self._malformed = 0
+
+    def _tool_event(
+        self,
+        name: object,
+        raw_status: object,
+        raw_error: object,
+        raw_inputs: object,
+        raw_path: object = None,
+        *,
+        count: bool = True,
+    ) -> None:
+        tool = _tool_name(name)
+        status = raw_status if isinstance(raw_status, str) and raw_status in CLI_TOOL_STATES else "other"
+        error = raw_error if status == "error" and isinstance(raw_error, str) else None
+        category = tool_error_category(error)
+        if tool is not None and status == "completed":
+            # A successful retry resolves earlier read-before-write errors for this tool.
+            for index, event in enumerate(self._recent_tools):
+                if event == (tool, "error", "read_before_write"):
+                    self._recent_tools[index] = (tool, "recovered", "read_before_write")
+        if count:
+            self._tools[status] += 1
+        self._recent_tools.append((tool, status, category))
+        inputs = raw_inputs if isinstance(raw_inputs, dict) else None
+        if raw_path is None and inputs is not None:
+            raw_path = next(
+                (inputs[key] for key in ("filePath", "file_path", "path") if isinstance(inputs.get(key), str)), None
+            )
+        write_tool_trace(tool, status, error, inputs, raw_path if isinstance(raw_path, str) else None)
+
+    def _item_tool_event(self, item: dict[str, Any], *, final: bool) -> None:
+        kind = item.get("type")
+        if not isinstance(kind, str) or kind not in ITEM_TOOL_TYPES:
+            return
+        status = item.get("status")
+        if status == "failed":
+            status = "error"
+        elif status == "in_progress":
+            status = "running"
+        error = item.get("error")
+        changes = item.get("changes")
+        path = None
+        if isinstance(changes, list) and changes and isinstance(changes[0], dict):
+            path = changes[0].get("path")
+        self._tool_event(
+            item.get("tool") if kind == "mcp_tool_call" else kind,
+            status,
+            error.get("message") if isinstance(error, dict) else error,
+            item.get("arguments"),
+            path,
+            count=final,  # started/updated events show progress; only the completed event counts the call
+        )
 
     def _line(self, stream: str, line: bytes, *, overlong: bool = False) -> None:
         self._lines[stream] += 1
@@ -179,6 +287,8 @@ class CLIStreamCapture:
             self._malformed += 1
             return
         kind = event.get("type")
+        if kind in ("item.started", "item.updated", "item.completed") and isinstance(event.get("item"), dict):
+            self._item_tool_event(event["item"], final=kind == "item.completed")
         kind = kind if isinstance(kind, str) and kind in CLI_EVENT_KINDS else "other"
         self._events[kind] += 1
         if kind in ("turn.completed", "turn.failed"):
@@ -192,9 +302,8 @@ class CLIStreamCapture:
             self._finishes[reason] += 1
         elif kind == "tool_use":
             state = part.get("state")
-            status = state.get("status") if isinstance(state, dict) else None
-            status = status if isinstance(status, str) and status in CLI_TOOL_STATES else "other"
-            self._tools[status] += 1
+            state = state if isinstance(state, dict) else {}
+            self._tool_event(part.get("tool"), state.get("status"), state.get("error"), state.get("input"))
 
     def feed(self, stream: Literal["stdout", "stderr"], chunk: bytes) -> None:
         self._seen.add(stream)
@@ -242,11 +351,7 @@ class CLIStreamCapture:
             else (
                 "mixed"
                 if self._stderr_json and self._stderr_text
-                else "json"
-                if self._stderr_json
-                else "text"
-                if self._stderr_text
-                else "empty"
+                else "json" if self._stderr_json else "text" if self._stderr_text else "empty"
             )
         )
         code = self.return_code if self.return_code is None or -255 <= self.return_code <= 255 else None
@@ -269,6 +374,7 @@ class CLIStreamCapture:
             output_complete=len(self._eof) == 2,
             cleanup_requested=self.cleanup_requested,
             elapsed_ms=(time.monotonic() - self.started) * 1000,
+            recent_tools=tuple(self._recent_tools) if self.stage == "agent" else None,
         )
 
 

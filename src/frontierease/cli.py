@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from .cli_diagnostics import CLIStreamCapture, observe_cli
+from .cli_diagnostics import CLIStreamCapture, observe_cli, tool_error_category
 from .cli_text import final_text
 from .errors import BackendError, CLIFailureSource
 from .relay import endpoint_relay as _endpoint_relay
@@ -761,7 +761,8 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             tool = part.get("tool") if isinstance(part, dict) else None
             if isinstance(state, dict) and state.get("status") == "error":
                 tool_error = True
-                if "must read file" in str(state.get("error", "")) and isinstance(tool, str):
+                error = state.get("error")
+                if isinstance(error, str) and tool_error_category(error) == "read_before_write" and isinstance(tool, str):
                     guard_errors.add(tool)
                 else:
                     hard_tool_error = True

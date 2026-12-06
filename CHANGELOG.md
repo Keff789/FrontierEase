@@ -4,6 +4,7 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Show the last 32 native CLI tool events in per-task diagnostics, including timeouts and cancellations, and add an opt-in private JSONL tool trace via `FRONTIEREASE_DEBUG_TRACE_DIR`.
 - Add server-side acceptance checks (`AppConfig.verification_commands`, `verify` argument on `delegate`/`delegate_async`/`delegate_blocking`) with bounded `output_tail`, optional single session-continuation repair attempt (`repair_attempts: 1`), `TaskMetrics` fields (`verification_status`, `verification_command`, `verification_ms`, `repair_attempts`), and `acceptance_tests`/`worker_self_correction` records in `usage/autoeval.py`.
 - Advertise enabled agents in the delegation tool schemas and show optional operator hints and recent production observations in worker discovery.
 - Measure changed files and line diffs server-side for `write=true` delegations (`workspace_changes.py`), expose `changed_files`, `changed_files_truncated`, and `changed_lines` in job projections, record `files_changed`/`lines_added`/`lines_removed` in `TaskMetrics`, and emit `change_size` `QualityObservation` records in `usage/autoeval.py`.

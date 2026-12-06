@@ -620,9 +620,13 @@ class TelemetryStore:
             omitted += row["cli_omitted"]
             events = [CLIObservation(**event) for event in json.loads(row["cli_events"])]
             observations += len(events)
-            symptoms = [event for event in events if event.stop_reason != "completed"]
-            affected += bool(symptoms)
-            recovered += bool(symptoms) and row["status"] == "completed"
+            has_symptoms = any(
+                event.stop_reason != "completed"
+                or any(status == "recovered" for _, status, _ in event.recent_tools or ())
+                for event in events
+            )
+            affected += has_symptoms
+            recovered += has_symptoms and row["status"] == "completed"
             for event in events:
                 signatures[(event.backend, event.stage, event.stop_reason, event.agent_state)] += 1
                 if task_id is not None:

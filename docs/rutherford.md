@@ -72,10 +72,10 @@ Observed on the reference DeepSeek deployment (OpenCode 1.2.21, about 23 output 
   timeout twice: once with no edits, once with most edits written but not finished. Keep packages for slow
   endpoints to one module and a few hundred output tokens, or raise `timeout_seconds` deliberately.
 - Intermittent tool failures remain (`cli_failed` with source `tool_event`). Unrecovered tool errors stay fatal
-  on purpose; recovered errors, such as the read-before-write guard, are reported as recovered and stay visible
-  in telemetry and evaluation records.
-- A timed-out run returns no tool trace, because the trace is parsed from the finished stream. Diagnose timeouts
-  from the workspace state and the endpoint logs instead.
+  and a successful retry leaves a `recovered` entry for the read-before-write guard in local diagnostics.
+- If a run times out, inspect its task ID with `python -m frontierease.telemetry diagnostics --task-id TASK_ID`.
+  The report shows the last 32 tool events received per native CLI attempt. An optional private debug trace
+  can include error text and workspace paths. See [observability](observability.md).
 - Qwen (OpenCode) is reliable for small, synthetic or explicitly non-sensitive tasks only.
 
 ## Server-side acceptance checks (`verification_commands`)

@@ -63,6 +63,8 @@ Separate observed symptoms from suspected causes and confidence. Cover connectiv
 
 A local CLI report should show task counts, technical success, evaluation and verification coverage, acceptance, rework, fallback, latency and available usage; highlight recurring issues and actionable hypotheses. Filter by time, backend, category and status. Expose the same aggregate data to the future management console. See [evaluation](evaluation.md) for metric definitions.
 
+Run `python -m frontierease.telemetry diagnostics --task-id TASK_ID` to see the last 32 observed tool events per native CLI attempt in `observed_cli[].recent_tools`, including attempts interrupted by timeout or cancellation. Each entry contains a validated tool identifier, status and error category. A successful retry can mark an earlier read-before-write error as `recovered`. Older attempts without a tool history report `null`.
+
 ## Improvement loop
 
 1. Delegate a bounded task using FrontierEase.
@@ -77,3 +79,5 @@ Use this loop during development of FrontierEase itself. No automatic code rewri
 ## Privacy and retention
 
 Local-only storage by default; no external telemetry sink without explicit configuration. Do not capture raw prompts, responses, reasoning text, source code, environment variables, credentials or private endpoint details by default. Treat stderr, error strings and free-text feedback as untrusted and potentially sensitive. Bound and redact fields before persistence and export; use file permissions, configurable retention and deletion. Keep raw diagnostic artifacts out of public Git and CI. See [security policy](../SECURITY.md).
+
+For private debugging, set `FRONTIEREASE_DEBUG_TRACE_DIR` in the server environment to a local directory outside the workspace and Git. FrontierEase creates the directory with mode `0700` if its parent exists. If it already exists, it must have that mode and belong to the server user. Each delegation gets a task-ID JSONL file with mode `0600`. Native CLI tool events are flushed as they arrive. Entries include the tool, status, up to 600 characters of error text, input key names and a reported file path when available. Error text and paths can contain sensitive workspace contents. Keep these files private and remove them when no longer needed. SQLite telemetry and evaluation receive no trace contents.
