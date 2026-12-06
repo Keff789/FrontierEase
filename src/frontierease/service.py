@@ -102,6 +102,11 @@ class IssueArguments(TypedDict, total=False):
     component: IssueComponent
 
 
+def _known_capabilities(capabilities: dict[str, Any]) -> dict[str, Any]:
+    known = {name: value for name, value in capabilities.items() if value.get("status") != "unknown"}
+    return {"capabilities": known, "unknown_capabilities": len(capabilities) - len(known)}
+
+
 @dataclass(frozen=True)
 class _Continuation:
     session_id: str
@@ -306,8 +311,13 @@ class Service:
     def list_agents(self) -> dict[str, Any]:
         from .acp_runtime import discover_local_acp
 
+        # Compact by design: this result enters the caller's premium context on every delegation workflow. Entries
+        # whose value is unknown are counted, not repeated; uninstalled ACP registry agents are counted, not listed.
+        registry = discover_local_acp()
+        installed = [entry for entry in registry if entry.get("executable_found")]
         return {
-            "acp_registry": discover_local_acp(),
+            "acp_registry": installed,
+            "acp_registry_not_installed": len(registry) - len(installed),
             "agents": [
                 {
                     "id": key,
@@ -315,7 +325,7 @@ class Service:
                     "locality": agent.locality,
                     "enabled": agent.enabled,
                     "models": agent.models,
-                    "capabilities": describe_capabilities([Layer("agent", agent.capabilities)]),
+                    **_known_capabilities(describe_capabilities([Layer("agent", agent.capabilities)])),
                     "executable_found": shutil.which(str(agent.executable or agent.backend), path=cli.SAFE_PATH)
                     is not None,
                 }

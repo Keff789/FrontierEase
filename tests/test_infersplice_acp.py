@@ -159,7 +159,13 @@ def test_acp_discovery_is_separate_from_configured_agents(acp_service: tuple[Ser
     listing = service.list_agents()
     assert [agent["id"] for agent in listing["agents"]] == ["fixture"]
     assert service.list_models()["models"][0]["locality"] == "local"
-    assert any(agent["id"] == "antigravity" for agent in listing["acp_registry"])
+    from frontierease.acp_runtime import discover_local_acp
+
+    registry = discover_local_acp()
+    assert any(agent["id"] == "antigravity" for agent in registry)
+    # Only installed registry agents are listed; the rest are counted to keep the caller context small.
+    assert listing["acp_registry"] == [agent for agent in registry if agent["executable_found"]]
+    assert listing["acp_registry_not_installed"] == len(registry) - len(listing["acp_registry"])
     assert all(set(agent) == {"id", "display_name", "executable_found"} for agent in listing["acp_registry"])
 
 
