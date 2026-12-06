@@ -383,6 +383,79 @@ class SharedSchedulingConfig(_Record):
         return self
 
 
+class VerificationCommand(_Record):
+    """Operator-configured acceptance check; callers select only an ID and optional bounded args."""
+
+    argv: list[str] = Field(min_length=1, max_length=64)
+    timeout_seconds: float = Field(default=300.0, gt=0, le=1800, allow_inf_nan=False)
+    allow_args: bool = False
+    arg_pattern: str = Field(default=r"^[A-Za-z0-9_./:=-]+$", min_length=1, max_length=256)
+    allowed_flags: list[str] = Field(default_factory=list, max_length=64)
+    max_output_bytes: int = Field(default=4000, ge=1, le=65536)
+    workspaces: list[Path] | None = None
+    allow_env: list[str] = Field(default_factory=list, max_length=32)
+
+    @field_validator("argv")
+    @classmethod
+    def valid_argv(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if not item or len(item) > 4096 or any(ord(char) < 32 or ord(char) == 127 for char in item):
+                raise ValueError("Invalid verification command argument")
+        if not Path(value[0]).is_absolute():
+            raise ValueError("Verification command executable must be an absolute path")
+        return value
+
+    @field_validator("arg_pattern")
+    @classmethod
+    def valid_arg_pattern(cls, value: str) -> str:
+        try:
+            re.compile(value)
+        except re.error:
+            raise ValueError("Invalid verification arg_pattern") from None
+        return value
+
+    @field_validator("allowed_flags")
+    @classmethod
+    def valid_allowed_flags(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("Duplicate allowed flag")
+        for flag in value:
+            if (
+                not flag
+                or len(flag) > 128
+                or not flag.startswith("-")
+                or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in flag)
+            ):
+                raise ValueError("Invalid allowed flag")
+        return value
+
+    @field_validator("workspaces", mode="before")
+    @classmethod
+    def valid_command_workspaces(cls, value: object) -> list[Path] | None:
+        if value is None:
+            return None
+        if not isinstance(value, list):
+            raise ValueError("Workspaces must be a list")
+        paths = []
+        for item in value:
+            if not isinstance(item, (str, Path)) or not Path(item).is_absolute():
+                raise ValueError("Workspaces require absolute paths")
+            paths.append(Path(item))
+        if len(set(paths)) != len(paths):
+            raise ValueError("Duplicate workspace")
+        return paths
+
+    @field_validator("allow_env")
+    @classmethod
+    def valid_allow_env(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("Duplicate environment variable")
+        for name in value:
+            if not _ENV.fullmatch(name):
+                raise ValueError("Invalid environment variable reference")
+        return value
+
+
 class AppConfig(_Record):
     shared_scheduling: SharedSchedulingConfig | None = None
     timeout_profile: Literal["legacy", "development"] = "legacy"
@@ -399,6 +472,7 @@ class AppConfig(_Record):
     job_wait_timeout_seconds: float = Field(default=600.0, gt=0, le=86400, allow_inf_nan=False)
     job_cleanup_timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
     worker_report_contract: bool = True
+    verification_commands: dict[str, VerificationCommand] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
@@ -466,9 +540,16 @@ class AppConfig(_Record):
             state = shared.state_directory.resolve()
             if any(state.is_relative_to(workspace.resolve()) for workspace in self.workspaces):
                 raise ValueError("Keep scheduling state outside approved workspaces")
-        for registry in (self.providers, self.endpoints, self.models, self.agents):
+        for registry in (self.providers, self.endpoints, self.models, self.agents, self.verification_commands):
             for key in registry:
                 _identifier(key)
+        approved_workspaces = [workspace.resolve() for workspace in self.workspaces]
+        for command in self.verification_commands.values():
+            if command.workspaces is not None:
+                for item in command.workspaces:
+                    resolved = item.resolve()
+                    if not any(root != Path("/") and resolved.is_relative_to(root) for root in approved_workspaces):
+                        raise ValueError("Verification workspaces must be a subset of approved workspaces")
         for endpoint in self.endpoints.values():
             if endpoint.provider not in self.providers:
                 raise ValueError("Unknown endpoint provider")

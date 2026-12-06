@@ -36,6 +36,7 @@ from .feedback import (
 )
 
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "timed_out", "cancelled"})
+_VERIFICATION_STATUSES = frozenset({"passed", "failed", "timed_out", "error"})
 _METADATA_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+\-]*")
 _ERROR_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _COUNTER_FIELDS = frozenset(
@@ -57,6 +58,7 @@ _COUNTER_FIELDS = frozenset(
         "files_changed",
         "lines_added",
         "lines_removed",
+        "repair_attempts",
     }
 )
 _TASK_FEEDBACK_TABLE_SQL = """CREATE TABLE task_feedback (
@@ -147,6 +149,10 @@ class TaskMetricsValues(TypedDict, total=False):
     files_changed: int
     lines_added: int
     lines_removed: int
+    verification_status: str
+    verification_command: str
+    verification_ms: float
+    repair_attempts: int
 
 
 @dataclass(frozen=True)
@@ -179,11 +185,23 @@ class TaskMetrics:
     files_changed: int | None = None
     lines_added: int | None = None
     lines_removed: int | None = None
+    verification_status: str | None = None
+    verification_command: str | None = None
+    verification_ms: float | None = None
+    repair_attempts: int | None = None
 
     def __post_init__(self) -> None:
         for field in fields(self):
             value = getattr(self, field.name)
             if value is None:
+                continue
+            if field.name == "verification_status":
+                if not isinstance(value, str) or value not in _VERIFICATION_STATUSES:
+                    raise ValueError("verification_status must be passed, failed, timed_out, error, or None")
+                continue
+            if field.name == "verification_command":
+                if not isinstance(value, str) or not 1 <= len(value) <= 256 or not _METADATA_PATTERN.fullmatch(value):
+                    raise ValueError("verification_command must be a bounded metadata identifier or None")
                 continue
             if field.name in _COUNTER_FIELDS:
                 valid = type(value) is int and 0 <= value <= 2**63 - 1

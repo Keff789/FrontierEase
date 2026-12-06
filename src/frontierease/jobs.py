@@ -293,7 +293,7 @@ class JobManager:
             "changed_files_truncated": changed_files_truncated,
             "changed_lines": changed_lines,
             "artifacts": [],
-            "verification": "not_performed",
+            "verification": response.get("verification", "not_performed"),
             "metrics": {key: value for key, value in response.get("metrics", {}).items() if value is not None},
         }
         if changed_files_reason is not None:

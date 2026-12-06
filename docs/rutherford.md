@@ -77,3 +77,11 @@ Observed on the reference DeepSeek deployment (OpenCode 1.2.21, about 23 output 
 - A timed-out run returns no tool trace, because the trace is parsed from the finished stream. Diagnose timeouts
   from the workspace state and the endpoint logs instead.
 - Qwen (OpenCode) is reliable for small, synthetic or explicitly non-sensitive tasks only.
+
+## Server-side acceptance checks (`verification_commands`)
+
+`AppConfig.verification_commands` lets the operator define named acceptance checks (for example test suites or linters) that `delegate`, `delegate_async`, and `delegate_blocking` can run via `verify: {"command": "<id>", ...}` inside the same workspace lease after a successful worker turn:
+
+- **Operator-controlled commands only**: Callers select a configured command ID and never supply shell strings or arbitrary executables. Each command uses an absolute `argv[0]`, no shell, a reduced environment (`cli.SAFE_PATH` plus explicit `allow_env` names), its own process group killed on timeout, and `bwrap` network/filesystem isolation (workspace writable only) when Linux bubblewrap is available.
+- **Sandbox scope**: inside `bwrap` the check sees `/usr`, the system library directories, the executable file itself and the workspace, without network. Point `argv[0]` at an interpreter inside the workspace (for example its `.venv`) or under `/usr`; a virtual environment elsewhere is not visible. Without bubblewrap the check runs unsandboxed with the reduced environment.
+- **Argument allowlists**: `allow_args` defaults to `false`. Even when enabled, arguments are matched against `arg_pattern` (`^[A-Za-z0-9_./:=-]+$` by default) and leading `-` flags are rejected unless explicitly listed in `allowed_flags`. Remember that test runners and linters (such as `pytest` or `ruff`) can load plugins, configuration, or workspace code via positional arguments or flags; only enable `allow_args` or `allowed_flags` when the risk is acceptable for that command and workspace.

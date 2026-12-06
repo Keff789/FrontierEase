@@ -35,6 +35,20 @@ BOOL = {"type": "boolean", "default": False}
 CAPABILITIES = {"required_capabilities": REQUIREMENTS_SCHEMA, "optional_capabilities": REQUIREMENTS_SCHEMA}
 JOB_ID = {"type": "string", "pattern": "^[0-9a-f]{12}$"}
 WAIT_TIMEOUT = {"type": "number", "minimum": 0, "maximum": 86400, "default": 600}
+VERIFY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "command": IDENTIFIER,
+        "args": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1, "maxLength": 256},
+            "maxItems": 32,
+        },
+        "repair_attempts": {"type": "integer", "enum": [0, 1], "default": 0},
+    },
+    "required": ["command"],
+    "additionalProperties": False,
+}
 DELEGATE_PROPERTIES = {
     "model": IDENTIFIER,
     "prompt": PROMPT,
@@ -43,6 +57,7 @@ DELEGATE_PROPERTIES = {
     "allow_external": BOOL,
     "confidential": BOOL,
     "session_handle": {"type": "string", "pattern": "^[0-9a-f]{48}$"},
+    "verify": VERIFY_SCHEMA,
     **CAPABILITIES,
 }
 

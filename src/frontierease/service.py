@@ -46,7 +46,8 @@ from .feedback import (
     IssueState,
 )
 from .scheduler import SharedScheduler
-from .telemetry import TaskMetrics, TelemetryStore
+from .telemetry import TaskMetrics, TaskMetricsValues, TelemetryStore
+from .verification import build_repair_prompt, run_verification, validate_verification
 from .worker_cleanup import Cleanup, current_cleanup, watch_workers
 from .workspace_changes import diff as diff_workspace_changes
 from .workspace_changes import snapshot as snapshot_workspace
@@ -66,6 +67,7 @@ class OperationArguments(TypedDict, total=False):
     optional_capabilities: dict[str, RequirementInput]
     session_handle: str
     stream: bool
+    verify: dict[str, Any]
 
 
 class FeedbackArguments(TypedDict, total=False):
@@ -135,6 +137,20 @@ def _with_report_contract(prompt: str, *, enabled: bool) -> str:
     if not enabled or prompt.rstrip().endswith(_WORKER_REPORT_CONTRACT_BODY):
         return prompt
     return prompt + WORKER_REPORT_CONTRACT_SUFFIX
+
+
+def _merge_agent_metrics(first: TaskMetricsValues, second: TaskMetricsValues) -> TaskMetricsValues:
+    """Sum numeric usage and timing fields across an initial run and a repair turn."""
+    merged: dict[str, Any] = dict(first)
+    for key, value in second.items():
+        if value is None or isinstance(value, bool):
+            continue
+        prev = merged.get(key)
+        if isinstance(prev, (int, float)) and not isinstance(prev, bool) and isinstance(value, (int, float)):
+            merged[key] = prev + value
+        else:
+            merged[key] = value
+    return merged  # type: ignore[return-value]
 
 
 async def _safe_snapshot(workspace: Path) -> Any:
@@ -531,6 +547,8 @@ class Service:
         error_class = None
         capability_match: dict[str, Any] = {}
         changes_out: dict[str, Any] = {}
+        verification_out: dict[str, Any] = {}
+        verification_metrics: dict[str, Any] = {}
         session_handle = None
         try:
             if any(
@@ -564,7 +582,13 @@ class Service:
                 output = ask_result["result"]
             else:
                 result, session_handle = await self._delegate(
-                    args, agent, model, capability_match, changes_out=changes_out
+                    args,
+                    agent,
+                    model,
+                    capability_match,
+                    changes_out=changes_out,
+                    verification_out=verification_out,
+                    verification_metrics=verification_metrics,
                 )
                 output = result.text
                 agent_version = result.agent_version
@@ -620,6 +644,14 @@ class Service:
                         lines_added=lines_added,
                         lines_removed=lines_removed,
                     )
+            if verification_out:
+                metrics = replace(
+                    metrics or TaskMetrics(),
+                    verification_status=verification_out.get("status"),
+                    verification_command=verification_out.get("command"),
+                    verification_ms=verification_metrics.get("verification_ms"),
+                    repair_attempts=verification_metrics.get("repair_attempts"),
+                )
             final = self.telemetry.finish_task(
                 record.task_id,
                 status=status,
@@ -634,6 +666,8 @@ class Service:
             response["capability_match"] = capability_match
         if changes_out:
             response["changes"] = changes_out
+        if verification_out:
+            response["verification"] = verification_out
         if session_handle is not None:
             response["session_handle"] = session_handle
             self._handle_workflow[session_handle] = workflow_id or record.task_id
@@ -657,6 +691,8 @@ class Service:
         capability_match: dict[str, Any],
         *,
         changes_out: dict[str, Any] | None = None,
+        verification_out: dict[str, Any] | None = None,
+        verification_metrics: dict[str, Any] | None = None,
     ) -> tuple[cli.AgentResult, str | None]:
         if not agent or not agent.enabled:
             raise BackendError("agent_unavailable")
@@ -692,6 +728,11 @@ class Service:
         prompt = _with_report_contract(args["prompt"], enabled=contract_enabled)
         if len(prompt.encode("utf-8")) > cli.MAX_PROMPT_BYTES:
             raise BackendError("prompt_too_large")
+        verify_req = (
+            validate_verification(args["verify"], self.config, workspace, agent)
+            if args.get("verify") is not None
+            else None
+        )
         async with self._admit(limits, workspace, write, provider=model.provider):
             native = agent.backend == "opencode" and agent.opencode_session_continuation
             scope = self._session_scope(args, agent, model, endpoint)
@@ -708,45 +749,79 @@ class Service:
                 self._native_inflight.add(data_directory)
             started = time.perf_counter()
             before_snapshot = await _safe_snapshot(workspace) if write else None
-            try:
+
+            async def _invoke_worker(worker_prompt: str, resume_id: str | None) -> cli.AgentResult:
                 if data_directory is not None:
                     run = cli.run_agent(
                         agent,
-                        prompt,
+                        worker_prompt,
                         workspace,
                         write,
                         model,
                         timeout,
                         endpoint=endpoint,
-                        resume_session_id=resume_session_id,
+                        resume_session_id=resume_id,
                         opencode_data_directory=data_directory,
                     )
-                elif resume_session_id is None:
-                    run = cli.run_agent(agent, prompt, workspace, write, model, timeout, endpoint=endpoint)
+                elif resume_id is None:
+                    run = cli.run_agent(agent, worker_prompt, workspace, write, model, timeout, endpoint=endpoint)
                 else:
                     run = cli.run_agent(
                         agent,
-                        prompt,
+                        worker_prompt,
                         workspace,
                         write,
                         model,
                         timeout,
                         endpoint=endpoint,
-                        resume_session_id=resume_session_id,
+                        resume_session_id=resume_id,
                     )
                 if agent.backend == "acp":
-                    result = await run
+                    worker_result = await run
                 else:
                     async with asyncio.timeout(timeout):
-                        result = await run
+                        worker_result = await run
                 if data_directory is not None:
                     if self._native_states[data_directory].pending:
                         raise BackendError("cli_cleanup_timeout")
                     if self._closed:
                         raise BackendError("service_closed")
+                return worker_result
+
+            try:
+                result = await _invoke_worker(prompt, resume_session_id)
                 handle = self._remember_session(
                     result.session_id, args, agent, model, data_directory=data_directory, scope=scope
                 )
+                if verify_req is not None:
+                    ver = await run_verification(verify_req, workspace)
+                    total_verification_ms = float(ver["duration_ms"])
+                    repair_attempts_used = 0
+                    if ver["status"] == "failed" and verify_req.repair_attempts == 1 and result.session_id is not None:
+                        if handle is not None:
+                            self._sessions.pop(handle, None)
+                        repair_prompt = _with_report_contract(
+                            build_repair_prompt(verify_req.command_id, ver["output_tail"]),
+                            enabled=contract_enabled,
+                        )
+                        if len(repair_prompt.encode("utf-8")) > cli.MAX_PROMPT_BYTES:
+                            raise BackendError("prompt_too_large")
+                        repair_result = await _invoke_worker(repair_prompt, result.session_id)
+                        result = replace(
+                            repair_result,
+                            metrics=_merge_agent_metrics(result.metrics, repair_result.metrics),
+                        )
+                        handle = self._remember_session(
+                            result.session_id, args, agent, model, data_directory=data_directory, scope=scope
+                        )
+                        repair_attempts_used = 1
+                        ver = await run_verification(verify_req, workspace)
+                        total_verification_ms += float(ver["duration_ms"])
+                    if verification_out is not None:
+                        verification_out.update(ver)
+                    if verification_metrics is not None:
+                        verification_metrics["verification_ms"] = round(total_verification_ms, 3)
+                        verification_metrics["repair_attempts"] = repair_attempts_used
                 return result, handle
             except (TimeoutError, BackendError) as exc:
                 if isinstance(exc, BackendError) and exc.code not in {"timeout", "timed_out", "backend_timeout"}:

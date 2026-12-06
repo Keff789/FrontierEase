@@ -252,6 +252,20 @@ def _sync_single_task(
             )
         )
 
+    if task.metrics.repair_attempts is not None and task.metrics.repair_attempts > 0:
+        stamp = task.ended_at or task.started_at
+        for idx in range(task.metrics.repair_attempts):
+            interventions.append(
+                Intervention(
+                    kind="worker_self_correction",
+                    task_id=task.task_id,
+                    workflow_id=workflow_id,
+                    actor=task.model or task.backend,
+                    attribution="worker_defect",
+                    recorded_at=f"{stamp}#verify-repair-{idx}",
+                )
+            )
+
     existing_dispositions = store.dispositions(task_id=task.task_id)
     if not existing_dispositions:
         current_disp = ResultDisposition(
@@ -275,6 +289,11 @@ def _sync_single_task(
     disposition: Disposition = current_disp.disposition
     artifact_correct: bool | None = current_disp.artifact_correct
     latest_fb_at: str | None = current_disp.recorded_at
+
+    if task.metrics.verification_status == "passed":
+        artifact_correct = True
+    elif task.metrics.verification_status in ("failed", "timed_out"):
+        artifact_correct = False
 
     for fb in task_feedback:
         if fb.dimension == "caller_evaluation":
@@ -341,6 +360,32 @@ def _sync_single_task(
                 basis="measured",
                 evidence_source="other",
                 evaluator="frontierease",
+                recorded_at=task.ended_at,
+            )
+        )
+    if task.metrics.verification_status is not None:
+        ver_status = task.metrics.verification_status
+        ver_cmd = task.metrics.verification_command or "unknown"
+        gate_passed: bool | None = None
+        ver_value: float | None = None
+        if ver_status == "passed":
+            gate_passed = True
+            ver_value = 1.0
+        elif ver_status in ("failed", "timed_out"):
+            gate_passed = False
+            ver_value = 0.0
+        quality.append(
+            QualityObservation(
+                subject="worker_result",
+                dimension="acceptance_tests",
+                workflow_id=workflow_id,
+                task_id=task.task_id,
+                value=ver_value,
+                mandatory=True,
+                gate_passed=gate_passed,
+                basis="measured",
+                evidence_source="other",
+                evaluator=f"frontierease-verify:{ver_cmd}",
                 recorded_at=task.ended_at,
             )
         )
