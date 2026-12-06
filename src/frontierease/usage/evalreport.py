@@ -12,6 +12,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import fields
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, NoReturn, cast
 
@@ -88,6 +89,16 @@ _PARETO_OBJECTIVES: dict[str, Literal["min", "max"]] = {
 }
 _PARETO_GATES: tuple[str, ...] = ("acceptance_passed", "security_passed")
 _PARETO_NOTE = "descriptive, not a routing recommendation"
+_VALID_ORIGINS: frozenset[str] = frozenset({"production", "benchmark", "all"})
+_VALID_PERIODS: frozenset[str] = frozenset({"today", "week", "all"})
+_DISTINGUISHING_CONFIG_FIELDS: tuple[str, ...] = (
+    "runtime",
+    "model",
+    "model_version",
+    "runtime_version",
+    "reasoning_effort",
+)
+_PRODUCTION_SAVINGS: dict[str, str] = {"claim": "none", "reason": "no comparable baseline"}
 
 
 def _utc_date(ts: str | None) -> str | None:
@@ -309,9 +320,11 @@ def build_workflow_rows(store: EvaluationStore, events: list[UsageEvent]) -> lis
         timing_summary = summarize_timing(wf_spans, workflow_id=wf_id)
 
         wc = wf.worker_config
+        origin = "benchmark" if wf.arm is not None else "production"
         row: dict[str, object] = {
             "workflow_id": wf_id,
             "caller": wf.caller,
+            "origin": origin,
             "arm": wf.arm,
             "project_id": wf.project_id,
             "task_category": wf.task_category,
@@ -486,13 +499,131 @@ def _timing_metric(values: Sequence[float | None]) -> dict[str, object]:
     return {"n_known": len(known), "n": stats["n"], "median": stats["median"], "p90": stats["p90"]}
 
 
-def build_eval_report(rows: Sequence[Mapping[str, object]], *, group_by: str = "workflow") -> dict[str, object]:
+def filter_workflow_rows(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    origin: str = "all",
+    period: str = "all",
+    now: str | None = None,
+) -> list[dict[str, object]]:
+    """Filter workflow rows by origin and UTC period (today or ISO week starting Monday)."""
+    if origin not in _VALID_ORIGINS:
+        raise ValueError(f"Unsupported origin: {origin!r}")
+    if period not in _VALID_PERIODS:
+        raise ValueError(f"Unsupported period: {period!r}")
+
+    if now is not None:
+        now_dt = _parse_ts(now)
+        if now_dt is None:
+            raise ValueError(f"Invalid --now timestamp: {now!r}")
+    else:
+        now_dt = datetime.now(timezone.utc)
+    now_date = now_dt.date()
+    now_iso_week = now_date.isocalendar()[:2]
+
+    filtered: list[dict[str, object]] = []
+    for row in rows:
+        row_origin = row.get("origin") or ("benchmark" if row.get("arm") is not None else "production")
+        if origin != "all" and row_origin != origin:
+            continue
+        if period != "all":
+            dt = _parse_ts(cast("str | None", row.get("recorded_at")))
+            if dt is None:
+                continue
+            row_date = dt.date()
+            if period == "today" and row_date != now_date:
+                continue
+            if period == "week" and row_date.isocalendar()[:2] != now_iso_week:
+                continue
+        filtered.append(dict(row))
+    return filtered
+
+
+def _origin_counts(rows: Sequence[Mapping[str, object]]) -> dict[str, int]:
+    benchmark = 0
+    production = 0
+    for row in rows:
+        row_origin = row.get("origin") or ("benchmark" if row.get("arm") is not None else "production")
+        if row_origin == "benchmark":
+            benchmark += 1
+        else:
+            production += 1
+    return {"benchmark": benchmark, "production": production}
+
+
+def _coverage_entry(known: int, total: int) -> dict[str, object]:
+    return {
+        "known": known,
+        "unknown": total - known,
+        "total": total,
+        "rate": (known / total) if total else None,
+    }
+
+
+def build_coverage(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
+    """Compute workflow/task counts and known/unknown coverage without treating missing as zero or failure."""
+    n_wf = len(rows)
+    task_ids: set[str] = set()
+    tech_known = 0
+    review_known = 0
+    verif_known = 0
+    fp_known = 0
+    timing_known = 0
+    usage_known = 0
+    energy_known = 0
+
+    for row in rows:
+        worker = cast("Mapping[str, object]", row.get("worker") or {})
+        for tid in cast("Sequence[str]", worker.get("task_ids") or ()):
+            task_ids.add(tid)
+        disp = cast("Mapping[str, object]", row.get("disposition") or {})
+        if disp.get("technical_success") is not None:
+            tech_known += 1
+        if disp.get("disposition", "not_evaluated") != "not_evaluated":
+            review_known += 1
+        if disp.get("artifact_correct") is not None:
+            verif_known += 1
+        if disp.get("first_pass_derived") is not None:
+            fp_known += 1
+        cov = cast("Mapping[str, object]", row.get("coverage") or {})
+        if cov.get("has_timing") is True:
+            timing_known += 1
+        if cov.get("has_usage") is True:
+            usage_known += 1
+        if row.get("energy_j") is not None:
+            energy_known += 1
+
+    return {
+        "workflows": n_wf,
+        "tasks": len(task_ids),
+        "technical_outcome": _coverage_entry(tech_known, n_wf),
+        "caller_review": _coverage_entry(review_known, n_wf),
+        "independent_verification": _coverage_entry(verif_known, n_wf),
+        "first_pass": _coverage_entry(fp_known, n_wf),
+        "timing_spans": _coverage_entry(timing_known, n_wf),
+        "usage_events": _coverage_entry(usage_known, n_wf),
+        "energy": _coverage_entry(energy_known, n_wf),
+    }
+
+
+def build_eval_report(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    group_by: str = "workflow",
+    origin: str = "all",
+    period: str = "all",
+    now: str | None = None,
+) -> dict[str, object]:
     """Group workflow rows and summarize multidimensional metrics without combining into one score."""
     if group_by not in _VALID_GROUP_BY:
         raise ValueError(f"Unsupported group_by: {group_by!r}")
 
+    filtered_rows = filter_workflow_rows(rows, origin=origin, period=period, now=now)
+    origin_counts = _origin_counts(filtered_rows)
+    coverage = build_coverage(filtered_rows)
+
     grouped: dict[str, list[Mapping[str, object]]] = defaultdict(list)
-    for row in rows:
+    for row in filtered_rows:
         grouped[_group_key(row, group_by)].append(row)
 
     groups_out: dict[str, dict[str, object]] = {}
@@ -567,9 +698,15 @@ def build_eval_report(rows: Sequence[Mapping[str, object]], *, group_by: str = "
 
     result: dict[str, object] = {
         "group_by": group_by,
-        "n_workflows": len(rows),
+        "origin": origin,
+        "period": period,
+        "n_workflows": len(filtered_rows),
+        "origin_counts": origin_counts,
+        "coverage": coverage,
         "groups": groups_out,
     }
+    if origin == "production" or (origin == "all" and origin_counts["production"] > 0):
+        result["savings"] = dict(_PRODUCTION_SAVINGS)
     return cast("dict[str, object]", _sort_keys_recursive(result))
 
 
@@ -586,46 +723,90 @@ def _group_gates_passed(rows: Sequence[Mapping[str, object]]) -> bool:
     return True
 
 
-def build_worker_comparison(rows: Sequence[Mapping[str, object]]) -> dict[str, object]:
-    """Compare worker profiles across (config, task_category, complexity) with gated Pareto front."""
-    observations = [_row_to_observation(r, quality_key="quality_final_result") for r in rows]
-    profiles_data = build_profiles(observations, group_by=("config", "task_category", "complexity"))
-    table_rows = profile_table(profiles_data)
+def _distinguishing_label(cfg: Mapping[str, object]) -> str:
+    return "|".join("null" if cfg.get(f) is None else str(cfg.get(f)) for f in _DISTINGUISHING_CONFIG_FIELDS)
 
-    rows_by_key: dict[str, list[Mapping[str, object]]] = defaultdict(list)
-    for row in rows:
-        key = json.dumps(
-            {
-                "config": {field: row.get(field) for field in _CONFIG_FIELDS},
-                "task_category": row.get("task_category"),
-                "complexity": row.get("complexity"),
-            },
-            sort_keys=True,
-        )
-        rows_by_key[key].append(row)
 
+def build_worker_comparison(
+    rows: Sequence[Mapping[str, object]],
+    *,
+    origin: str = "all",
+    period: str = "all",
+    now: str | None = None,
+) -> dict[str, object]:
+    """Compare worker profiles across (origin, config, task_category, complexity) with gated Pareto front."""
+    filtered_rows = filter_workflow_rows(rows, origin=origin, period=period, now=now)
+    origin_counts = _origin_counts(filtered_rows)
+    coverage = build_coverage(filtered_rows)
+
+    by_origin: dict[str, list[Mapping[str, object]]] = defaultdict(list)
+    for row in filtered_rows:
+        row_origin = str(row.get("origin") or ("benchmark" if row.get("arm") is not None else "production"))
+        by_origin[row_origin].append(row)
+
+    all_table_rows: list[dict[str, object]] = []
     points: list[dict[str, object]] = []
     labels: list[str] = []
-    for profile in profiles_data["profiles"]:
-        key_obj = profile["key"]
-        key_str = json.dumps(key_obj, sort_keys=True)
-        grp_rows = rows_by_key.get(key_str, [])
-        gates_ok = _group_gates_passed(grp_rows)
-        metrics = profile["metrics"]
-        points.append({
-            "verified_rate": metrics["verified_success"]["rate"],
-            "median_duration_s": metrics["duration_s"]["median"],
-            "premium_tokens_mean": metrics["premium_tokens"]["mean"],
-            "acceptance_passed": gates_ok,
-            "security_passed": gates_ok,
-        })
-        cfg = key_obj["config"]
-        cfg_label = "|".join("?" if cfg[f] is None else str(cfg[f]) for f in _CONFIG_FIELDS)
-        labels.append(f"{cfg_label}@{key_obj['task_category'] or '?'}[{key_obj['complexity'] or '?'}]")
+
+    for row_origin in sorted(by_origin):
+        orig_rows = by_origin[row_origin]
+        observations = [_row_to_observation(r, quality_key="quality_final_result") for r in orig_rows]
+        profiles_data = build_profiles(observations, group_by=("config", "task_category", "complexity"))
+        orig_table_rows = profile_table(profiles_data)
+
+        rows_by_key: dict[str, list[Mapping[str, object]]] = defaultdict(list)
+        for orow in orig_rows:
+            key = json.dumps(
+                {
+                    "config": {field: orow.get(field) for field in _CONFIG_FIELDS},
+                    "task_category": orow.get("task_category"),
+                    "complexity": orow.get("complexity"),
+                },
+                sort_keys=True,
+            )
+            rows_by_key[key].append(orow)
+
+        for profile, table_row in zip(profiles_data["profiles"], orig_table_rows, strict=True):
+            key_obj = profile["key"]
+            key_str = json.dumps(key_obj, sort_keys=True)
+            grp_rows = rows_by_key.get(key_str, [])
+            gates_ok = _group_gates_passed(grp_rows)
+            metrics = profile["metrics"]
+            points.append({
+                "verified_rate": metrics["verified_success"]["rate"],
+                "median_duration_s": metrics["duration_s"]["median"],
+                "premium_tokens_mean": metrics["premium_tokens"]["mean"],
+                "acceptance_passed": gates_ok,
+                "security_passed": gates_ok,
+            })
+            cfg = key_obj["config"]
+            cfg_label = "|".join("?" if cfg[f] is None else str(cfg[f]) for f in _CONFIG_FIELDS)
+            pareto_label = (
+                f"{row_origin}:{cfg_label}@{key_obj['task_category'] or '?'}[{key_obj['complexity'] or '?'}]"
+            )
+            labels.append(pareto_label)
+            display_label = (
+                f"{row_origin}:{_distinguishing_label(cfg)}"
+                f"@{key_obj['task_category'] or '?'}[{key_obj['complexity'] or '?'}]"
+            )
+            enriched_row = dict(table_row)
+            enriched_row["origin"] = row_origin
+            enriched_row["label"] = display_label
+            if row_origin == "production":
+                enriched_row["savings.claim"] = _PRODUCTION_SAVINGS["claim"]
+                enriched_row["savings.reason"] = _PRODUCTION_SAVINGS["reason"]
+            all_table_rows.append(enriched_row)
+
+    columns = sorted({col for row in all_table_rows for col in row})
+    normalized_rows = [{col: row.get(col) for col in columns} for row in all_table_rows]
 
     front_indices, unknown_indices = pareto_front(points, _PARETO_OBJECTIVES, gates=_PARETO_GATES)
     result: dict[str, object] = {
-        "profiles": table_rows,
+        "origin": origin,
+        "period": period,
+        "origin_counts": origin_counts,
+        "coverage": coverage,
+        "profiles": normalized_rows,
         "pareto": {
             "objectives": dict(_PARETO_OBJECTIVES),
             "gates": list(_PARETO_GATES),
@@ -636,7 +817,180 @@ def build_worker_comparison(rows: Sequence[Mapping[str, object]]) -> dict[str, o
             "note": _PARETO_NOTE,
         },
     }
+    if origin == "production" or (origin == "all" and origin_counts["production"] > 0):
+        result["savings"] = dict(_PRODUCTION_SAVINGS)
     return cast("dict[str, object]", _sort_keys_recursive(result))
+
+
+def _event_summary(ev: UsageEvent) -> dict[str, object]:
+    return {
+        "source": ev.source,
+        "caller": ev.caller,
+        "role": ev.role,
+        "session_id": ev.session_id,
+        "request_id": ev.request_id,
+        "task_id": ev.task_id,
+        "model": ev.model,
+        "scope": ev.scope,
+        "input_tokens": ev.input_tokens,
+        "cache_read_tokens": ev.cache_read_tokens,
+        "cache_write_tokens": ev.cache_write_tokens,
+        "output_tokens": ev.output_tokens,
+        "requests": ev.requests,
+        "duration_ms": ev.duration_ms,
+        "cost_usd": ev.cost_usd,
+        "cost_kind": ev.cost_kind,
+        "timestamp": ev.timestamp,
+    }
+
+
+def build_timing_report(
+    store: EvaluationStore,
+    events: list[UsageEvent],
+    *,
+    workflow_id: str | None = None,
+    origin: str = "all",
+    period: str = "all",
+    now: str | None = None,
+) -> dict[str, object]:
+    """Build a timing summary filtered by workflow_id, origin, and UTC period with coverage and origin counts."""
+    rows = build_workflow_rows(store, events)
+    if workflow_id is not None:
+        rows = [r for r in rows if r.get("workflow_id") == workflow_id]
+    filtered_rows = filter_workflow_rows(rows, origin=origin, period=period, now=now)
+    matched_wf_ids = {cast(str, r["workflow_id"]) for r in filtered_rows}
+
+    all_spans = store.spans(workflow_id=workflow_id)
+    if origin != "all" or period != "all":
+        spans = [s for s in all_spans if s.workflow_id in matched_wf_ids]
+    else:
+        spans = all_spans
+
+    summary = summarize_timing(spans, workflow_id=workflow_id)
+    summary["origin"] = origin
+    summary["period"] = period
+    summary["origin_counts"] = _origin_counts(filtered_rows)
+    summary["coverage"] = build_coverage(filtered_rows)
+    return cast("dict[str, object]", _sort_keys_recursive(summary))
+
+
+def build_workflow_report(store: EvaluationStore, events: list[UsageEvent], workflow_id: str) -> dict[str, object]:
+    """Build a detailed, deterministic report for a single workflow_id."""
+    wf = next((w for w in store.workflows() if w.workflow_id == workflow_id), None) or WorkflowRecord(
+        workflow_id=workflow_id
+    )
+    origin = "benchmark" if wf.arm is not None else "production"
+    wc = wf.worker_config
+    worker_config: dict[str, object] = {f: getattr(wc, f) for f in _CONFIG_FIELDS}
+    worker_config["label"] = wc.label()
+
+    wf_quality = store.quality(workflow_id=workflow_id)
+    wf_dispositions = store.dispositions(workflow_id=workflow_id)
+    wf_interventions = store.interventions(workflow_id=workflow_id)
+    wf_spans = store.spans(workflow_id=workflow_id)
+    wf_reqs = store.requirements(workflow_id=workflow_id)
+
+    wf_task_ids: set[str] = {d.task_id for d in wf_dispositions}
+    for item_list in (wf_quality, wf_interventions, wf_spans, wf_reqs):
+        for item in item_list:
+            if item.task_id is not None:
+                wf_task_ids.add(item.task_id)
+
+    dispositions_out = [
+        {
+            "task_id": d.task_id,
+            "technical_success": d.technical_success,
+            "disposition": d.disposition,
+            "artifact_correct": d.artifact_correct,
+            "first_pass": derive_first_pass(d.task_id, store),
+            "recorded_at": d.recorded_at,
+        }
+        for d in sorted(wf_dispositions, key=lambda item: (item.task_id, item.recorded_at or ""))
+    ]
+
+    requirements_out = [
+        {
+            "contract_sha256": r.contract_sha256,
+            "requirement_id": r.requirement_id,
+            "mandatory": r.mandatory,
+            "satisfied": r.satisfied,
+            "task_id": r.task_id,
+            "attribution": r.attribution,
+        }
+        for r in sorted(wf_reqs, key=lambda item: (item.contract_sha256, item.requirement_id, item.task_id or ""))
+    ]
+
+    timing_summary = summarize_timing(wf_spans, workflow_id=workflow_id)
+    view_side = timing_summary.get("view_side")
+    view_by_kind = (
+        cast("Mapping[str, Mapping[str, object]]", timing_summary[view_side]["by_kind"])
+        if view_side in ("client", "server")
+        else {}
+    )
+    timing_out: dict[str, object] = {
+        **timing_summary,
+        "blocking_wait_union_ms": view_by_kind.get("primary_blocking_wait", {}).get("union_ms"),
+        "queue_union_ms": view_by_kind.get("queue", {}).get("union_ms"),
+        "queue_sum_ms": view_by_kind.get("queue", {}).get("total_ms"),
+    }
+
+    raw_caller = [ev for ev in events if ev.role == "caller" and ev.workflow_id == workflow_id]
+    caller_events, _ = _deoverlap_events(raw_caller)
+    caller_events.sort(key=lambda ev: (ev.timestamp or "", ev.request_id or "", ev.session_id or ""))
+    prem_tokens, prem_total, prem_reqs = _summarize_event_tokens(caller_events)
+
+    worker_evts = [
+        ev
+        for ev in events
+        if ev.role == "worker"
+        and ((ev.task_id is not None and ev.task_id in wf_task_ids) or ev.workflow_id == workflow_id)
+    ]
+    worker_evts.sort(key=lambda ev: (ev.timestamp or "", ev.request_id or "", ev.task_id or ""))
+    worker_tokens, worker_total, worker_reqs = _summarize_event_tokens(worker_evts)
+    all_wf_events = [*caller_events, *worker_evts]
+
+    report: dict[str, object] = {
+        "identity": {
+            "workflow_id": workflow_id,
+            "caller": wf.caller,
+            "project_id": wf.project_id,
+            "origin": origin,
+            "arm": wf.arm,
+            "task_category": wf.task_category,
+            "complexity": wf.complexity,
+            "recorded_at": wf.recorded_at,
+            "worker_config": worker_config,
+        },
+        "dispositions": dispositions_out,
+        "interventions": {
+            "total": len(wf_interventions),
+            **_summarize_interventions(wf_interventions),
+        },
+        "quality": {
+            "worker_result": _quality_by_subject(wf_quality, "worker_result"),
+            "final_result": _quality_by_subject(wf_quality, "final_result"),
+        },
+        "requirements": requirements_out,
+        "timing": timing_out,
+        "usage_events": {
+            "total_events": len(all_wf_events),
+            "caller": {
+                "events": [_event_summary(ev) for ev in caller_events],
+                "tokens": prem_tokens,
+                "total_tokens": prem_total,
+                "requests": prem_reqs,
+            },
+            "worker": {
+                "events": [_event_summary(ev) for ev in worker_evts],
+                "tokens": worker_tokens,
+                "total_tokens": worker_total,
+                "requests": worker_reqs,
+            },
+            "cost": _workflow_costs(all_wf_events),
+            "energy_j": _extract_energy_j(all_wf_events),
+        },
+    }
+    return cast("dict[str, object]", _sort_keys_recursive(report))
 
 
 def _fmt_val(val: object) -> str:
@@ -647,12 +1001,57 @@ def _fmt_val(val: object) -> str:
     return str(val)
 
 
+def _fmt_cov_line(coverage: Mapping[str, object]) -> str:
+    def _part(label: str, key: str) -> str:
+        entry = cast("Mapping[str, object]", coverage.get(key) or {})
+        return f"{label}={entry.get('known', 0)}/{entry.get('total', 0)}(unk={entry.get('unknown', 0)})"
+
+    parts = [
+        f"workflows={coverage.get('workflows', 0)}",
+        f"tasks={coverage.get('tasks', 0)}",
+        _part("tech", "technical_outcome"),
+        _part("review", "caller_review"),
+        _part("verified", "independent_verification"),
+        _part("first_pass", "first_pass"),
+        _part("timing", "timing_spans"),
+        _part("usage", "usage_events"),
+        _part("energy", "energy"),
+    ]
+    return "  coverage: " + " ".join(parts)
+
+
+def _fmt_origins_line(report: Mapping[str, object]) -> str:
+    counts = cast("Mapping[str, object]", report.get("origin_counts") or {})
+    return f"  origins: production={counts.get('production', 0)} benchmark={counts.get('benchmark', 0)}"
+
+
+def _worker_text_label(row: Mapping[str, object]) -> str:
+    if isinstance(row.get("label"), str) and row["label"]:
+        return str(row["label"])
+    cfg_vals = "|".join(
+        "null" if row.get(f"config.{f}") is None else str(row.get(f"config.{f}"))
+        for f in _DISTINGUISHING_CONFIG_FIELDS
+    )
+    origin = row.get("origin") or "?"
+    return f"{origin}:{cfg_vals}@{row.get('task_category') or '?'}[{row.get('complexity') or '?'}]"
+
+
 def render_text(report: Mapping[str, object]) -> str:
-    """Render a compact (<= 40 lines) human-readable evaluation, worker, or timing report."""
+    """Render a compact (<= 40 lines) human-readable evaluation, worker, timing, or workflow report."""
     lines: list[str] = []
     if "groups" in report:
         groups = cast("Mapping[str, Mapping[str, object]]", report["groups"])
-        lines.append(f"Evaluation Report (group_by={report['group_by']}, n_workflows={report['n_workflows']})")
+        lines.append(
+            f"Evaluation Report (group_by={report['group_by']}, n_workflows={report['n_workflows']}, "
+            f"origin={report.get('origin', 'all')}, period={report.get('period', 'all')})"
+        )
+        if "origin_counts" in report:
+            lines.append(_fmt_origins_line(report))
+        if "coverage" in report:
+            lines.append(_fmt_cov_line(cast("Mapping[str, object]", report["coverage"])))
+        if "savings" in report:
+            sav = cast("Mapping[str, object]", report["savings"])
+            lines.append(f"  savings: claim={sav.get('claim')} reason={sav.get('reason')}")
         if not groups:
             lines.append("  (no workflows)")
         for gkey, grp in sorted(groups.items())[:12]:
@@ -661,26 +1060,93 @@ def render_text(report: Mapping[str, object]) -> str:
             prem = cast("Mapping[str, object]", grp["premium_tokens"])
             gates = cast("Mapping[str, object]", grp["mandatory_gate_failures"])
             lines.append(
-                f"  {gkey}: n={grp['n_workflows']} verified={_fmt_val(vs['rate'])}(n={vs['n_known']}) "
-                f"first_pass={_fmt_val(fp['rate'])}(n={fp['n_known']}) "
+                f"  {gkey}: n={grp['n_workflows']} verified={_fmt_val(vs['rate'])}({vs['k']}/{vs['n']}) "
+                f"first_pass={_fmt_val(fp['rate'])}({fp['k']}/{fp['n']}) "
                 f"prem_mean={_fmt_val(prem['mean'])} gate_fails={gates['total']}"
             )
     elif "pareto" in report:
         profiles = cast("Sequence[Mapping[str, object]]", report["profiles"])
         pareto = cast("Mapping[str, object]", report["pareto"])
         non_dom = cast("Sequence[str]", pareto["non_dominated_labels"])
-        lines.append(f"Worker Comparison (profiles={len(profiles)})")
+        lines.append(
+            f"Worker Comparison (profiles={len(profiles)}, "
+            f"origin={report.get('origin', 'all')}, period={report.get('period', 'all')})"
+        )
+        if "origin_counts" in report:
+            lines.append(_fmt_origins_line(report))
+        if "coverage" in report:
+            lines.append(_fmt_cov_line(cast("Mapping[str, object]", report["coverage"])))
+        if "savings" in report:
+            sav = cast("Mapping[str, object]", report["savings"])
+            lines.append(f"  savings: claim={sav.get('claim')} reason={sav.get('reason')}")
         lines.append(f"  note: {pareto['note']}")
         lines.append(f"  non_dominated={len(non_dom)}: {', '.join(non_dom[:5]) or 'none'}")
         for idx, row in enumerate(profiles[:12]):
             lines.append(
-                f"  [{idx}] {row.get('config.model') or '?'}/{row.get('task_category') or '?'} "
-                f"n={row.get('n_observations')} verified={_fmt_val(row.get('verified_success.rate'))} "
+                f"  [{idx}] {_worker_text_label(row)} "
+                f"n={row.get('n_observations')} verified={_fmt_val(row.get('verified_success.rate'))}"
+                f"({row.get('verified_success.k')}/{row.get('verified_success.n')}) "
                 f"dur_med={_fmt_val(row.get('duration_s.median'))}"
             )
+    elif "identity" in report:
+        ident = cast("Mapping[str, object]", report["identity"])
+        wc = cast("Mapping[str, object]", ident["worker_config"])
+        disp_list = cast("Sequence[Mapping[str, object]]", report["dispositions"])
+        interv = cast("Mapping[str, object]", report["interventions"])
+        qual = cast("Mapping[str, Mapping[str, Mapping[str, object]]]", report["quality"])
+        reqs = cast("Sequence[Mapping[str, object]]", report["requirements"])
+        timing = cast("Mapping[str, object]", report["timing"])
+        wexec = cast("Mapping[str, object]", timing.get("worker_execution") or {})
+        usage = cast("Mapping[str, object]", report["usage_events"])
+
+        lines.append(f"Workflow Report (workflow_id={ident['workflow_id']})")
+        lines.append(
+            f"  identity: origin={_fmt_val(ident.get('origin'))} caller={_fmt_val(ident.get('caller'))} "
+            f"project={_fmt_val(ident.get('project_id'))} category={_fmt_val(ident.get('task_category'))} "
+            f"complexity={_fmt_val(ident.get('complexity'))}"
+        )
+        lines.append(f"  worker_config: {_distinguishing_label(wc)}")
+        if disp_list:
+            for d in disp_list[:6]:
+                lines.append(
+                    f"  task {d['task_id']}: tech={_fmt_val(d.get('technical_success'))} "
+                    f"disp={_fmt_val(d.get('disposition'))} first_pass={_fmt_val(d.get('first_pass'))}"
+                )
+        else:
+            lines.append("  dispositions: null")
+        by_kind = cast("Mapping[str, int]", interv.get("by_kind") or {})
+        kind_str = ", ".join(f"{k}={v}" for k, v in sorted(by_kind.items())) or "none"
+        lines.append(f"  interventions: total={interv.get('total', 0)} ({kind_str})")
+        for subj in ("worker_result", "final_result"):
+            qmap = qual.get(subj, {})
+            qstr = ", ".join(f"{dim}={_fmt_val(entry.get('value'))}" for dim, entry in sorted(qmap.items())) or "null"
+            lines.append(f"  quality.{subj}: {qstr}")
+        req_str = ", ".join(f"{r['requirement_id']}:{_fmt_val(r.get('satisfied'))}" for r in reqs[:8]) or "null"
+        lines.append(f"  requirements: {req_str}")
+        lines.append(
+            f"  timing: wall_ms={_fmt_val(timing.get('workflow_wall_ms'))} "
+            f"basis={_fmt_val(timing.get('workflow_wall_basis'))} side={_fmt_val(timing.get('view_side'))} "
+            f"worker_sum_ms={_fmt_val(wexec.get('sum_ms'))} worker_union_ms={_fmt_val(wexec.get('union_ms'))} "
+            f"parallelism={_fmt_val(wexec.get('effective_parallelism'))} "
+            f"blocking_wait_union_ms={_fmt_val(timing.get('blocking_wait_union_ms'))} "
+            f"queue_union_ms={_fmt_val(timing.get('queue_union_ms'))}"
+        )
+        lines.append(
+            f"  usage_events: total={usage.get('total_events', 0)} "
+            f"caller_tokens={_fmt_val(cast('Mapping[str, object]', usage['caller']).get('total_tokens'))} "
+            f"worker_tokens={_fmt_val(cast('Mapping[str, object]', usage['worker']).get('total_tokens'))} "
+            f"energy_j={_fmt_val(usage.get('energy_j'))}"
+        )
     else:
         wexec = cast("Mapping[str, object]", report.get("worker_execution") or {})
-        lines.append(f"Timing Report (workflow_id={report.get('workflow_id') or 'all'})")
+        lines.append(
+            f"Timing Report (workflow_id={report.get('workflow_id') or 'all'}, "
+            f"origin={report.get('origin', 'all')}, period={report.get('period', 'all')})"
+        )
+        if "origin_counts" in report:
+            lines.append(_fmt_origins_line(report))
+        if "coverage" in report:
+            lines.append(_fmt_cov_line(cast("Mapping[str, object]", report["coverage"])))
         lines.append(
             f"  wall_ms={_fmt_val(report.get('workflow_wall_ms'))} "
             f"(basis={report.get('workflow_wall_basis') or 'unknown'})"
@@ -699,6 +1165,9 @@ def render_text(report: Mapping[str, object]) -> str:
 
 def render_csv(report: Mapping[str, object]) -> str:
     """Render flat CSV rows with CSV formula-injection guard."""
+    row_vals: tuple[object, ...]
+    timing: Mapping[str, object] | Mapping[str, Mapping[str, object]]
+    wall_basis: object
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
 
@@ -745,6 +1214,56 @@ def render_csv(report: Mapping[str, object]) -> str:
             writer.writerow([_csv_safe(col) for col in columns])
             for row in profiles:
                 writer.writerow([_csv_safe(row.get(col)) for col in columns])
+    elif "identity" in report:
+        writer.writerow(["workflow_id", "section", "metric", "value", "basis"])
+        ident = cast("Mapping[str, object]", report["identity"])
+        wf_id = ident.get("workflow_id")
+        for key in ("origin", "caller", "project_id", "task_category", "complexity", "recorded_at"):
+            writer.writerow([_csv_safe(col) for col in (wf_id, "identity", key, ident.get(key), "measured")])
+        wc = cast("Mapping[str, object]", ident.get("worker_config") or {})
+        writer.writerow([_csv_safe(col) for col in (wf_id, "identity", "worker_config", wc.get("label"), "measured")])
+        for d in cast("Sequence[Mapping[str, object]]", report["dispositions"]):
+            tid = d["task_id"]
+            for key in ("technical_success", "disposition", "artifact_correct", "first_pass"):
+                row_vals = (wf_id, "disposition", f"{tid}.{key}", d.get(key), "measured")
+                writer.writerow([_csv_safe(col) for col in row_vals])
+        interv = cast("Mapping[str, object]", report["interventions"])
+        writer.writerow([_csv_safe(col) for col in (wf_id, "interventions", "total", interv.get("total"), "measured")])
+        for kind, cnt in sorted(cast("Mapping[str, int]", interv.get("by_kind") or {}).items()):
+            writer.writerow([_csv_safe(col) for col in (wf_id, "interventions", f"kind.{kind}", cnt, "measured")])
+        qual = cast("Mapping[str, Mapping[str, Mapping[str, object]]]", report["quality"])
+        for subj in ("worker_result", "final_result"):
+            for dim, entry in sorted(qual.get(subj, {}).items()):
+                row_vals = (wf_id, f"quality.{subj}", dim, entry.get("value"), entry.get("basis") or "unknown")
+                writer.writerow([_csv_safe(col) for col in row_vals])
+        for req in cast("Sequence[Mapping[str, object]]", report["requirements"]):
+            row_vals = (wf_id, "requirement", req["requirement_id"], req.get("satisfied"), "measured")
+            writer.writerow([_csv_safe(col) for col in row_vals])
+        timing = cast("Mapping[str, object]", report["timing"])
+        wexec = cast("Mapping[str, object]", timing.get("worker_execution") or {})
+        wall_basis = timing.get("workflow_wall_basis") or "unknown"
+        timing_rows = (
+            ("workflow_wall_ms", timing.get("workflow_wall_ms")),
+            ("view_side", timing.get("view_side")),
+            ("worker_sum_ms", wexec.get("sum_ms")),
+            ("worker_union_ms", wexec.get("union_ms")),
+            ("effective_parallelism", wexec.get("effective_parallelism")),
+            ("blocking_wait_union_ms", timing.get("blocking_wait_union_ms")),
+            ("queue_union_ms", timing.get("queue_union_ms")),
+        )
+        for tkey, tval in timing_rows:
+            writer.writerow([_csv_safe(col) for col in (wf_id, "timing", tkey, tval, wall_basis)])
+        usage = cast("Mapping[str, object]", report["usage_events"])
+        caller_u = cast("Mapping[str, object]", usage["caller"])
+        worker_u = cast("Mapping[str, object]", usage["worker"])
+        usage_rows = (
+            ("total_events", usage.get("total_events")),
+            ("caller.total_tokens", caller_u.get("total_tokens")),
+            ("worker.total_tokens", worker_u.get("total_tokens")),
+            ("energy_j", usage.get("energy_j")),
+        )
+        for ukey, uval in usage_rows:
+            writer.writerow([_csv_safe(col) for col in (wf_id, "usage_events", ukey, uval, "measured")])
     else:
         writer.writerow(["workflow_id", "metric", "value", "basis"])
         wf_id = report.get("workflow_id")
@@ -771,6 +1290,22 @@ def _add_common_options(target: argparse.ArgumentParser, *, suppress: bool = Fal
     target.add_argument("--prices", type=Path, default=default_unset, help="path to price catalog JSON")
 
 
+def _add_filter_options(target: argparse.ArgumentParser) -> None:
+    target.add_argument(
+        "--origin",
+        choices=sorted(_VALID_ORIGINS),
+        default="all",
+        help="filter by origin (production, benchmark, or all)",
+    )
+    target.add_argument(
+        "--period",
+        choices=sorted(_VALID_PERIODS),
+        default="all",
+        help="filter by UTC period (today, week, or all)",
+    )
+    target.add_argument("--now", default=None, help=argparse.SUPPRESS)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     common: Any = argparse.ArgumentParser(add_help=False)
     _add_common_options(common, suppress=False)
@@ -781,9 +1316,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     qual = sub.add_parser("quality", parents=[common], help="multidimensional quality and evaluation report")
     qual.add_argument("--by", choices=sorted(_VALID_GROUP_BY), default="workflow")
-    sub.add_parser("workers", parents=[common], help="worker profile comparison and gated Pareto front")
+    _add_filter_options(qual)
+
+    wrk = sub.add_parser("workers", parents=[common], help="worker profile comparison and gated Pareto front")
+    _add_filter_options(wrk)
+
     tmg = sub.add_parser("timing", parents=[common], help="timing breakdown")
     tmg.add_argument("--workflow", default=None, help="workflow_id to filter")
+    _add_filter_options(tmg)
+
+    wf_cmd = sub.add_parser("workflow", parents=[common], help="single workflow evaluation report")
+    wf_cmd.add_argument("workflow_id", help="workflow_id to inspect")
     return parser
 
 
@@ -808,7 +1351,7 @@ def main(
         print("Cannot combine --json and --csv.", file=sys.stderr)
         return 2
     if args.command == "timing" and getattr(args, "csv", False):
-        print("--csv is only supported for quality and workers.", file=sys.stderr)
+        print("--csv is only supported for quality, workers, and workflow.", file=sys.stderr)
         return 2
 
     try:
@@ -829,18 +1372,37 @@ def main(
 
     try:
         store = EvaluationStore(resolved_ledger)
+        ledger = UsageLedger(resolved_ledger)
+        events = ledger.events()
+        events.extend(_load_worker_events(resolved_db))
         if args.command == "timing":
-            spans = store.spans(workflow_id=args.workflow)
-            report: dict[str, object] = summarize_timing(spans, workflow_id=args.workflow)
+            report: dict[str, object] = build_timing_report(
+                store,
+                events,
+                workflow_id=args.workflow,
+                origin=args.origin,
+                period=args.period,
+                now=args.now,
+            )
+        elif args.command == "workflow":
+            report = build_workflow_report(store, events, args.workflow_id)
         else:
-            ledger = UsageLedger(resolved_ledger)
-            events = ledger.events()
-            events.extend(_load_worker_events(resolved_db))
             rows = build_workflow_rows(store, events)
             if args.command == "quality":
-                report = build_eval_report(rows, group_by=args.by)
+                report = build_eval_report(
+                    rows,
+                    group_by=args.by,
+                    origin=args.origin,
+                    period=args.period,
+                    now=args.now,
+                )
             else:
-                report = build_worker_comparison(rows)
+                report = build_worker_comparison(
+                    rows,
+                    origin=args.origin,
+                    period=args.period,
+                    now=args.now,
+                )
     except (OSError, sqlite3.Error, ValueError):
         print("Failed to read evaluation data.", file=sys.stderr)
         return 2

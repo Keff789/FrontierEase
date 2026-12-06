@@ -42,7 +42,11 @@ def test_empty_store(tmp_path: Path) -> None:
     assert rows == []
 
     report = build_eval_report(rows, group_by="workflow")
-    assert report == {"group_by": "workflow", "groups": {}, "n_workflows": 0}
+    assert report["group_by"] == "workflow"
+    assert report["groups"] == {}
+    assert report["n_workflows"] == 0
+    assert report["origin_counts"] == {"benchmark": 0, "production": 0}
+    assert report["coverage"]["workflows"] == 0
     assert len(render_text(report).splitlines()) <= 40
     assert render_csv(report).strip() == "group,metric,value,n_known,basis"
 
@@ -340,3 +344,285 @@ def test_csv_injection_guard_and_cli(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert main(["quality", "--ledger", str(tmp_path / "missing.sqlite3")]) == 2
     assert main(["quality", "--ledger", str(db), "--json", "--csv"]) == 2
     assert main(["unknown-cmd"]) == 2
+
+
+def test_origin_split_and_production_savings(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    db = tmp_path / "usage.sqlite3"
+    store = EvaluationStore(db)
+    UsageLedger(db)
+    cfg = WorkerConfigKey(provider="openai", model="gpt-5", runtime="codex", reasoning_effort="medium")
+
+    store.add_workflow(
+        WorkflowRecord(
+            workflow_id="wf-prod",
+            caller="claude_code",
+            task_category="implementation",
+            complexity="M",
+            worker_config=cfg,
+            arm=None,
+            recorded_at="2026-12-06T10:00:00+00:00",
+        )
+    )
+    store.add_workflow(
+        WorkflowRecord(
+            workflow_id="wf-bench",
+            caller="claude_code",
+            task_category="implementation",
+            complexity="M",
+            worker_config=cfg,
+            arm="frontierease",
+            recorded_at="2026-12-06T11:00:00+00:00",
+        )
+    )
+    for wf_id in ("wf-prod", "wf-bench"):
+        store.add_disposition(
+            ResultDisposition(
+                task_id=f"t-{wf_id}",
+                workflow_id=wf_id,
+                disposition="accepted",
+                technical_success=True,
+                artifact_correct=True,
+            )
+        )
+        store.add_spans([TimeSpan(kind="worker_execution", start_ms=0.0, end_ms=1000.0, workflow_id=wf_id)])
+
+    rows = build_workflow_rows(store, [])
+    by_id = {r["workflow_id"]: r for r in rows}
+    assert by_id["wf-prod"]["origin"] == "production"
+    assert by_id["wf-bench"]["origin"] == "benchmark"
+
+    assert main(["quality", "--ledger", str(db), "--origin", "production", "--json"]) == 0
+    prod_q = json.loads(capsys.readouterr().out)
+    assert prod_q["origin_counts"] == {"benchmark": 0, "production": 1}
+    assert prod_q["savings"] == {"claim": "none", "reason": "no comparable baseline"}
+
+    assert main(["quality", "--ledger", str(db), "--origin", "benchmark", "--json"]) == 0
+    bench_q = json.loads(capsys.readouterr().out)
+    assert bench_q["origin_counts"] == {"benchmark": 1, "production": 0}
+    assert "savings" not in bench_q
+
+    assert main(["workers", "--ledger", str(db), "--origin", "all", "--json"]) == 0
+    all_w = json.loads(capsys.readouterr().out)
+    assert all_w["origin_counts"] == {"benchmark": 1, "production": 1}
+    assert len(all_w["profiles"]) == 2
+    assert {p["origin"] for p in all_w["profiles"]} == {"benchmark", "production"}
+
+    assert main(["timing", "--ledger", str(db), "--origin", "production", "--json"]) == 0
+    prod_t = json.loads(capsys.readouterr().out)
+    assert prod_t["origin_counts"] == {"benchmark": 0, "production": 1}
+    assert prod_t["workflow_wall_ms"] == pytest.approx(1000.0)
+
+
+def test_period_filter_with_now(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    db = tmp_path / "usage.sqlite3"
+    store = EvaluationStore(db)
+    UsageLedger(db)
+
+    store.add_workflow(WorkflowRecord(workflow_id="wf-prev-week", recorded_at="2026-11-29T23:59:59+00:00"))
+    store.add_workflow(WorkflowRecord(workflow_id="wf-monday", recorded_at="2026-11-30T00:00:00+00:00"))
+    store.add_workflow(WorkflowRecord(workflow_id="wf-today", recorded_at="2026-12-06T09:00:00+00:00"))
+    store.add_workflow(WorkflowRecord(workflow_id="wf-no-ts", recorded_at=None))
+
+    now = "2026-12-06T15:00:00Z"
+    assert main(["quality", "--ledger", str(db), "--period", "today", "--now", now, "--json"]) == 0
+    today_q = json.loads(capsys.readouterr().out)
+    assert list(today_q["groups"].keys()) == ["wf-today"]
+
+    assert main(["quality", "--ledger", str(db), "--period", "week", "--now", now, "--json"]) == 0
+    week_q = json.loads(capsys.readouterr().out)
+    assert sorted(week_q["groups"].keys()) == ["wf-monday", "wf-today"]
+
+    assert main(["quality", "--ledger", str(db), "--period", "all", "--now", now, "--json"]) == 0
+    all_q = json.loads(capsys.readouterr().out)
+    assert sorted(all_q["groups"].keys()) == ["wf-monday", "wf-no-ts", "wf-prev-week", "wf-today"]
+
+
+def test_workflow_report_overlapping_spans_and_null_unknowns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = tmp_path / "usage.sqlite3"
+    store = EvaluationStore(db)
+    ledger = UsageLedger(db)
+
+    store.add_workflow(
+        WorkflowRecord(
+            workflow_id="wf-overlap",
+            caller="codex",
+            project_id="proj-1",
+            task_category="implementation",
+            complexity="M",
+            worker_config=WorkerConfigKey(runtime="codex", model="gpt-5", reasoning_effort="high"),
+            arm=None,
+            recorded_at="2026-12-06T12:00:00+00:00",
+        )
+    )
+    store.add_disposition(
+        ResultDisposition(
+            task_id="t1",
+            workflow_id="wf-overlap",
+            disposition="accepted",
+            technical_success=True,
+            artifact_correct=True,
+        )
+    )
+    store.add_interventions([
+        Intervention(kind="worker_retry", task_id="t1", workflow_id="wf-overlap", attribution="worker_defect")
+    ])
+    store.add_quality([
+        QualityObservation(
+            subject="final_result",
+            dimension="acceptance_tests",
+            workflow_id="wf-overlap",
+            task_id="t1",
+            value=1.0,
+            passed=3,
+            total=3,
+            mandatory=True,
+            gate_passed=True,
+            basis="measured",
+            evidence_source="unit_test",
+        )
+    ])
+    store.add_requirements([
+        RequirementResult(
+            contract_sha256=_sha("c"),
+            requirement_id="R1",
+            mandatory=True,
+            satisfied=True,
+            task_id="t1",
+            workflow_id="wf-overlap",
+        )
+    ])
+    store.add_spans([
+        TimeSpan(kind="worker_execution", start_ms=0.0, end_ms=4000.0, workflow_id="wf-overlap", task_id="t1"),
+        TimeSpan(kind="worker_execution", start_ms=1000.0, end_ms=4000.0, workflow_id="wf-overlap", task_id="t2"),
+        TimeSpan(kind="primary_blocking_wait", start_ms=500.0, end_ms=2500.0, workflow_id="wf-overlap"),
+        TimeSpan(kind="queue", start_ms=0.0, end_ms=300.0, workflow_id="wf-overlap", task_id="t1"),
+    ])
+    ledger.add([
+        UsageEvent(
+            source="codex_otel",
+            caller="codex",
+            role="caller",
+            session_id="s-1",
+            request_id="r-1",
+            workflow_id="wf-overlap",
+            input_tokens=200,
+            output_tokens=50,
+            timestamp="2026-12-06T12:00:10+00:00",
+        )
+    ])
+
+    assert main(["workflow", "wf-overlap", "--ledger", str(db), "--json"]) == 0
+    wf_json = json.loads(capsys.readouterr().out)
+    assert wf_json["identity"]["origin"] == "production"
+    assert wf_json["dispositions"][0]["first_pass"] is False
+    assert wf_json["interventions"]["by_kind"] == {"worker_retry": 1}
+    assert wf_json["timing"]["worker_execution"]["sum_ms"] == pytest.approx(7000.0)
+    assert wf_json["timing"]["worker_execution"]["union_ms"] == pytest.approx(4000.0)
+    assert wf_json["timing"]["workflow_wall_ms"] == pytest.approx(4000.0)
+    assert wf_json["timing"]["blocking_wait_union_ms"] == pytest.approx(2000.0)
+    assert wf_json["timing"]["queue_union_ms"] == pytest.approx(300.0)
+    assert wf_json["usage_events"]["total_events"] == 1
+
+    assert main(["workflow", "wf-missing", "--ledger", str(db)]) == 0
+    missing_txt = capsys.readouterr().out
+    assert "null" in missing_txt
+
+
+def test_coverage_counts_and_distinguishable_labels(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    db = tmp_path / "usage.sqlite3"
+    store = EvaluationStore(db)
+    UsageLedger(db)
+
+    store.add_workflow(
+        WorkflowRecord(
+            workflow_id="wf-a",
+            task_category="implementation",
+            complexity="S",
+            worker_config=WorkerConfigKey(
+                runtime="codex",
+                model="gpt-5",
+                model_version="2026-01",
+                runtime_version="0.171.0",
+                reasoning_effort="low",
+            ),
+            recorded_at="2026-12-06T10:00:00+00:00",
+        )
+    )
+    store.add_workflow(
+        WorkflowRecord(
+            workflow_id="wf-b",
+            task_category="implementation",
+            complexity="S",
+            worker_config=WorkerConfigKey(
+                runtime="codex",
+                model="gpt-5",
+                model_version="2026-01",
+                runtime_version="0.172.0",
+                reasoning_effort="high",
+            ),
+            recorded_at="2026-12-06T10:05:00+00:00",
+        )
+    )
+    store.add_disposition(
+        ResultDisposition(
+            task_id="t-a",
+            workflow_id="wf-a",
+            disposition="accepted",
+            technical_success=True,
+            artifact_correct=True,
+        )
+    )
+    store.add_disposition(
+        ResultDisposition(
+            task_id="t-b",
+            workflow_id="wf-b",
+            disposition="not_evaluated",
+            technical_success=None,
+            artifact_correct=None,
+        )
+    )
+
+    assert main(["workers", "--ledger", str(db), "--json"]) == 0
+    w_json = json.loads(capsys.readouterr().out)
+    cov = w_json["coverage"]
+    assert cov["workflows"] == 2
+    assert cov["tasks"] == 2
+    assert cov["technical_outcome"] == {"known": 1, "unknown": 1, "total": 2, "rate": pytest.approx(0.5)}
+    assert cov["caller_review"] == {"known": 1, "unknown": 1, "total": 2, "rate": pytest.approx(0.5)}
+    assert cov["independent_verification"] == {"known": 1, "unknown": 1, "total": 2, "rate": pytest.approx(0.5)}
+    assert cov["timing_spans"] == {"known": 0, "unknown": 2, "total": 2, "rate": pytest.approx(0.0)}
+    labels = [p["label"] for p in w_json["profiles"]]
+    assert len(set(labels)) == 2
+    assert any("0.171.0|low" in lbl for lbl in labels)
+    assert any("0.172.0|high" in lbl for lbl in labels)
+
+    assert main(["workers", "--ledger", str(db)]) == 0
+    w_txt = capsys.readouterr().out
+    assert "0.171.0|low" in w_txt and "0.172.0|high" in w_txt
+    assert "1/2(unk=1)" in w_txt
+
+
+def test_deterministic_json_and_csv_headers(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    db = tmp_path / "usage.sqlite3"
+    store = EvaluationStore(db)
+    UsageLedger(db)
+    store.add_workflow(WorkflowRecord(workflow_id="wf-det", recorded_at="2026-12-06T10:00:00+00:00"))
+
+    cmds = (
+        ["quality", "--ledger", str(db)],
+        ["workers", "--ledger", str(db)],
+        ["workflow", "wf-det", "--ledger", str(db)],
+    )
+    for cmd in cmds:
+        assert main([*cmd, "--json"]) == 0
+        out1 = capsys.readouterr().out
+        assert main([*cmd, "--json"]) == 0
+        out2 = capsys.readouterr().out
+        assert out1 == out2
+
+    assert main(["quality", "--ledger", str(db), "--csv"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == "group,metric,value,n_known,basis"
+    assert main(["workflow", "wf-det", "--ledger", str(db), "--csv"]) == 0
+    assert capsys.readouterr().out.splitlines()[0] == "workflow_id,section,metric,value,basis"

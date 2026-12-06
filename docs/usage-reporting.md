@@ -51,9 +51,22 @@ requirements or security checks) are never preferable, whatever the other dimens
   decision is made from them.
 
 ```bash
-frontierease report quality [--by worker|model|runtime|task_category|complexity|project|caller|workflow|period] [--json|--csv]
-frontierease report workers [--json|--csv]      # comparative worker report
-frontierease report timing [--workflow ID] [--json|--csv]
+frontierease report quality [--by worker|model|runtime|task_category|complexity|project|caller|workflow|period] [--origin production|benchmark|all] [--period today|week|all] [--json|--csv]
+frontierease report workers [--origin production|benchmark|all] [--period today|week|all] [--json|--csv]
+frontierease report timing [--workflow ID] [--origin production|benchmark|all] [--period today|week|all] [--json]
+frontierease report workflow WORKFLOW_ID [--json|--csv]
+```
+
+### Everyday reports
+
+Everyday (production) observations (`arm=None`) and benchmark runs (`arm` set) are tracked separately and never mixed in worker comparisons. Production reports never claim savings (`claim: "none"`, `reason: "no comparable baseline"`), and missing values remain `null` with explicit coverage counts:
+
+```bash
+frontierease report quality --origin production --period today
+frontierease report quality --origin production --period week --by worker --json
+frontierease report workers --origin production --period all
+frontierease report timing --origin production --period week
+frontierease report workflow WORKFLOW_ID
 ```
 
 API-equivalent cost is a price-catalog calculation, not money saved; prices come from an operator-supplied,

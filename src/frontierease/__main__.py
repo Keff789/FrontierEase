@@ -16,7 +16,7 @@ from .telemetry import TelemetryStore
 def main() -> None:
     import sys
 
-    if sys.argv[1:3] in (["report", "quality"], ["report", "workers"], ["report", "timing"]):
+    if sys.argv[1:3] in (["report", "quality"], ["report", "workers"], ["report", "timing"], ["report", "workflow"]):
         from .usage.evalreport import main as eval_report_main
 
         raise SystemExit(eval_report_main(sys.argv[2:]))
