@@ -53,13 +53,17 @@ MODES = ("baseline", "treatment")
 
 
 def _client_command(caller: str, mode: str, prompt: str, model: str | None, effort: str | None, mcp: Path | None,
-                    collector: str, codex_mcp_disable: list[str]) -> tuple[list[str], dict[str, str]]:
+                    collector: str, codex_mcp_disable: list[str],
+                    arm_kind: str = "direct_sequential") -> tuple[list[str], dict[str, str]]:
     env = dict(os.environ)
     if caller == "claude_code":
         command = ["claude", "-p", prompt, "--output-format", "json", "--permission-mode", "acceptEdits",
                    "--strict-mcp-config", "--mcp-config", str(mcp) if mode == "treatment" and mcp else '{"mcpServers":{}}']
         if mode == "treatment":
             command += ["--allowedTools", "mcp__frontierease__*,Read,Glob,Grep,Edit,Write"]
+        elif arm_kind == "native_parallel":
+            # The client's own subagents are the native parallel baseline; FrontierEase stays absent.
+            command += ["--allowedTools", "Task,Read,Glob,Grep,Edit,Write"]
         else:
             command += ["--allowedTools", "Read,Glob,Grep,Edit,Write"]
         if model:
@@ -70,6 +74,8 @@ def _client_command(caller: str, mode: str, prompt: str, model: str | None, effo
                    OTEL_EXPORTER_OTLP_PROTOCOL="http/json", OTEL_EXPORTER_OTLP_ENDPOINT=collector,
                    OTEL_LOGS_EXPORT_INTERVAL="1000")
         return command, env
+    if arm_kind == "native_parallel":
+        raise ValueError("codex exec has no native parallel subagents; use direct_sequential")
     command = ["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write",
                "-c", f'otel.exporter={{otlp-http={{endpoint="{collector}/v1/logs",protocol="json"}}}}',
                "-c", "otel.log_user_prompt=false"]
@@ -117,7 +123,7 @@ def run_arm(*, caller: str, mode: str, prompt_file: Path, snapshot: Path, worksp
         raise ValueError("workspace must not exist")
     shutil.copytree(snapshot, workspace)
     command, env = _client_command(caller, mode, prompt_file.read_text() + prompt_suffix, model, effort, mcp,
-                                   collector, codex_mcp_disable or [])
+                                   collector, codex_mcp_disable or [], arm_kind)
     if profile_dir is not None:
         instructions = instructions_file.read_text() if mode == "treatment" and instructions_file else None
         env.update(isolated_profile(caller, profile_dir, instructions, model, effort))
