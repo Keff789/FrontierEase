@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import re
 import time
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any, Callable, cast
 
 from jsonschema import Draft202012Validator
@@ -11,7 +13,9 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import CallToolResult, TextContent, Tool
 
+from .agent_observations import AgentObservation
 from .capabilities import REQUIREMENTS_SCHEMA
+from .config import AgentConfig
 from .errors import BackendError
 from .feedback import (
     ENUM_VALUES,
@@ -32,7 +36,6 @@ CAPABILITIES = {"required_capabilities": REQUIREMENTS_SCHEMA, "optional_capabili
 JOB_ID = {"type": "string", "pattern": "^[0-9a-f]{12}$"}
 WAIT_TIMEOUT = {"type": "number", "minimum": 0, "maximum": 86400, "default": 600}
 DELEGATE_PROPERTIES = {
-    "agent": IDENTIFIER,
     "model": IDENTIFIER,
     "prompt": PROMPT,
     "workspace": {"type": "string", "minLength": 1, "maxLength": 4096},
@@ -59,89 +62,8 @@ def _tool(
     )
 
 
-TOOLS = [
-    _tool("list_models", "List configured model IDs, provider routes and supported agents."),
-    _tool("list_providers", "List configured providers and API protocols."),
-    _tool("list_agents", "List configured coding agents and executable discovery status."),
-    _tool("health_check", "Check local server readiness without contacting model providers."),
-    _tool(
-        "probe_endpoint",
-        "Run an explicit health and model-discovery request against one enabled endpoint.",
-        {"endpoint": IDENTIFIER, "allow_external": BOOL},
-        ("endpoint",),
-    ),
-    _tool(
-        "ask",
-        "Send text to a configured model without filesystem access or tools. External routes require consent.",
-        {
-            "model": IDENTIFIER,
-            "prompt": PROMPT,
-            "allow_external": BOOL,
-            "confidential": BOOL,
-            "stream": BOOL,
-            **CAPABILITIES,
-        },
-        ("model", "prompt"),
-    ),
-    _tool(
-        "delegate",
-        "Run a configured coding agent in an approved workspace. Read-only unless write is explicitly enabled.",
-        DELEGATE_PROPERTIES,
-        ("agent", "workspace", "prompt"),
-    ),
-    _tool(
-        "delegate_async",
-        "Start a coding delegation and return a job ID immediately. Reuse request_id for safe retries; wait with wait_job.",
-        {**DELEGATE_PROPERTIES, "request_id": IDENTIFIER},
-        ("agent", "workspace", "prompt"),
-    ),
-    _tool(
-        "delegate_blocking",
-        "Submit and block for a compact job result. Reuse request_id on the same connection; a caller-wait timeout leaves the job running.",
-        {**DELEGATE_PROPERTIES, "request_id": IDENTIFIER, "wait_timeout_seconds": WAIT_TIMEOUT},
-        ("agent", "workspace", "prompt"),
-    ),
-    _tool(
-        "wait_job",
-        "Block until one job and its cleanup finish or the caller-wait deadline expires. A timeout never cancels the job.",
-        {"job_id": JOB_ID, "timeout_seconds": WAIT_TIMEOUT},
-        ("job_id",),
-    ),
-    _tool(
-        "wait_jobs",
-        "Block until all named jobs finish or the caller-wait deadline expires. No polling; jobs survive wait timeouts.",
-        {
-            "job_ids": {"type": "array", "items": JOB_ID, "minItems": 1, "maxItems": 100, "uniqueItems": True},
-            "timeout_seconds": WAIT_TIMEOUT,
-        },
-        ("job_ids",),
-    ),
-    _tool(
-        "cancel_job",
-        "Cancel a background delegation. Use wait_job to await process cleanup.",
-        {"job_id": JOB_ID},
-        ("job_id",),
-    ),
-    _tool(
-        "job_result",
-        "Read a compact job result. Explicit verbose=true includes the retained full response; use wait_job to await completion.",
-        {"job_id": JOB_ID, "verbose": BOOL},
-        ("job_id",),
-    ),
-]
-
-_feedback_tool = _tool(
-    "report_feedback",
-    "Record caller evaluation or bounded feedback for a finished local task. Independent verifier verdicts require the operator CLI.",
-    {
-        "task_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
-        "dimension": {"type": "string", "enum": [d for d in FEEDBACK_DIMENSIONS if d != "verifier_verdict"]},
-        "value": {"type": "string", "enum": sorted({v for values in ENUM_VALUES.values() for v in values})},
-        "count": {"type": "integer", "minimum": 0, "maximum": 2**63 - 1},
-    },
-    ("task_id", "dimension"),
-)
-_feedback_tool.inputSchema["oneOf"] = [{"required": ["value"]}, {"required": ["count"]}]
+_DELEGATION_TOOLS = {"delegate", "delegate_async", "delegate_blocking"}
+_DESCRIPTION_LIMIT = 600
 _REVIEW_ENUM_DIMENSIONS: tuple[FeedbackDimension, ...] = (
     "caller_evaluation",
     "requirement_completeness",
@@ -150,42 +72,166 @@ _REVIEW_ENUM_DIMENSIONS: tuple[FeedbackDimension, ...] = (
     "final_quality",
 )
 _REVIEW_COUNT_DIMENSIONS = ("retries", "rework")
-_review_tool = _tool(
-    "review_task",
-    "Record structured quality, completeness, test, correction and rework feedback for a finished task in one call.",
-    {
-        "task_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
-        **{dim: {"type": "string", "enum": list(ENUM_VALUES[dim])} for dim in _REVIEW_ENUM_DIMENSIONS},
-        **{dim: {"type": "integer", "minimum": 0, "maximum": 2**63 - 1} for dim in _REVIEW_COUNT_DIMENSIONS},
-    },
-    ("task_id",),
-)
-_review_tool.inputSchema["anyOf"] = [
-    {"required": [dim]} for dim in (*_REVIEW_ENUM_DIMENSIONS, *_REVIEW_COUNT_DIMENSIONS)
-]
-TOOLS += [
-    _feedback_tool,
-    _review_tool,
-    _tool(
-        "report_issue",
-        "Record a caller-reported symptom or hypothesis for a finished local task; no raw details are accepted.",
+
+
+def _make_tools(agent_ids: list[str]) -> list[Tool]:
+    agent = {**IDENTIFIER, "enum": agent_ids} if agent_ids else IDENTIFIER.copy()
+    delegate_properties = {"agent": agent, **DELEGATE_PROPERTIES}
+    tools = [
+        _tool("list_models", "List configured model IDs, provider routes and supported agents."),
+        _tool("list_providers", "List configured providers and API protocols."),
+        _tool("list_agents", "List configured agents, hints, recent production observations and executable discovery."),
+        _tool("health_check", "Check local server readiness without contacting model providers."),
+        _tool(
+            "probe_endpoint",
+            "Run an explicit health and model-discovery request against one enabled endpoint.",
+            {"endpoint": IDENTIFIER, "allow_external": BOOL},
+            ("endpoint",),
+        ),
+        _tool(
+            "ask",
+            "Send text to a configured model without filesystem access or tools. External routes require consent.",
+            {
+                "model": IDENTIFIER,
+                "prompt": PROMPT,
+                "allow_external": BOOL,
+                "confidential": BOOL,
+                "stream": BOOL,
+                **CAPABILITIES,
+            },
+            ("model", "prompt"),
+        ),
+        _tool(
+            "delegate",
+            "Run a configured coding agent in an approved workspace. Read-only unless write is explicitly enabled.",
+            delegate_properties,
+            ("agent", "workspace", "prompt"),
+        ),
+        _tool(
+            "delegate_async",
+            "Start a coding delegation and return a job ID immediately. Reuse request_id for safe retries. "
+            "Wait with wait_job.",
+            {**delegate_properties, "request_id": IDENTIFIER},
+            ("agent", "workspace", "prompt"),
+        ),
+        _tool(
+            "delegate_blocking",
+            "Submit and block for a compact job result. Reuse request_id on the same connection. "
+            "A caller-wait timeout leaves the job running.",
+            {**delegate_properties, "request_id": IDENTIFIER, "wait_timeout_seconds": WAIT_TIMEOUT},
+            ("agent", "workspace", "prompt"),
+        ),
+        _tool(
+            "wait_job",
+            "Block until one job and its cleanup finish or the caller-wait deadline expires. "
+            "A timeout never cancels the job.",
+            {"job_id": JOB_ID, "timeout_seconds": WAIT_TIMEOUT},
+            ("job_id",),
+        ),
+        _tool(
+            "wait_jobs",
+            "Block until all named jobs finish or the caller-wait deadline expires. "
+            "No polling. Jobs survive wait timeouts.",
+            {
+                "job_ids": {"type": "array", "items": JOB_ID, "minItems": 1, "maxItems": 100, "uniqueItems": True},
+                "timeout_seconds": WAIT_TIMEOUT,
+            },
+            ("job_ids",),
+        ),
+        _tool(
+            "cancel_job",
+            "Cancel a background delegation. Use wait_job to await process cleanup.",
+            {"job_id": JOB_ID},
+            ("job_id",),
+        ),
+        _tool(
+            "job_result",
+            "Read a compact job result. Explicit verbose=true includes the retained full response. "
+            "Use wait_job to await completion.",
+            {"job_id": JOB_ID, "verbose": BOOL},
+            ("job_id",),
+        ),
+    ]
+
+    feedback_tool = _tool(
+        "report_feedback",
+        "Record caller evaluation or bounded feedback for a finished local task. "
+        "Independent verifier verdicts require the operator CLI.",
         {
             "task_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
-            "category": {"type": "string", "enum": list(ISSUE_CATEGORIES)},
-            "basis": {"type": "string", "enum": list(ISSUE_BASES)},
-            "state": {"type": "string", "enum": list(ISSUE_STATES), "default": "unresolved"},
-            "component": {"type": "string", "enum": list(ISSUE_COMPONENTS), "default": "unknown"},
+            "dimension": {"type": "string", "enum": [d for d in FEEDBACK_DIMENSIONS if d != "verifier_verdict"]},
+            "value": {"type": "string", "enum": sorted({v for values in ENUM_VALUES.values() for v in values})},
+            "count": {"type": "integer", "minimum": 0, "maximum": 2**63 - 1},
         },
-        ("task_id", "category", "basis"),
-    ),
-]
+        ("task_id", "dimension"),
+    )
+    feedback_tool.inputSchema["oneOf"] = [{"required": ["value"]}, {"required": ["count"]}]
+    review_tool = _tool(
+        "review_task",
+        "Record structured quality, completeness, test, correction and rework feedback "
+        "for a finished task in one call.",
+        {
+            "task_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+            **{dim: {"type": "string", "enum": list(ENUM_VALUES[dim])} for dim in _REVIEW_ENUM_DIMENSIONS},
+            **{dim: {"type": "integer", "minimum": 0, "maximum": 2**63 - 1} for dim in _REVIEW_COUNT_DIMENSIONS},
+        },
+        ("task_id",),
+    )
+    review_tool.inputSchema["anyOf"] = [
+        {"required": [dim]} for dim in (*_REVIEW_ENUM_DIMENSIONS, *_REVIEW_COUNT_DIMENSIONS)
+    ]
+    return tools + [
+        feedback_tool,
+        review_tool,
+        _tool(
+            "report_issue",
+            "Record a caller-reported symptom or hypothesis for a finished local task; no raw details are accepted.",
+            {
+                "task_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+                "category": {"type": "string", "enum": list(ISSUE_CATEGORIES)},
+                "basis": {"type": "string", "enum": list(ISSUE_BASES)},
+                "state": {"type": "string", "enum": list(ISSUE_STATES), "default": "unresolved"},
+                "component": {"type": "string", "enum": list(ISSUE_COMPONENTS), "default": "unknown"},
+            },
+            ("task_id", "category", "basis"),
+        ),
+    ]
+
+
+def _delegate_description(
+    description: str, agents: dict[str, AgentConfig], observed: dict[str, AgentObservation]
+) -> str:
+    entries: list[str] = []
+    length = len(description) + len(" Agents: ")
+    for key, agent in agents.items():
+        details = []
+        hint = agent.hint
+        executable = Path(agent.executable).name if agent.executable else agent.backend
+        if hint and "/" not in hint and "\\" not in hint and not re.search(
+            rf"(?<![\w.-]){re.escape(executable)}(?![\w.-])", hint, re.IGNORECASE
+        ):
+            details.append(hint)
+        observation = observed.get(key)
+        if observation is not None:
+            short = f"ok {observation['technical_success']}"
+            duration = observation["median_duration_s"]
+            if duration is not None:
+                short += f", Median {duration:.0f} s"
+            details.append(short)
+        entry = key + (" – " + ", ".join(details) if details else "")
+        length += len(entry) + (2 if entries else 0)
+        if length > _DESCRIPTION_LIMIT:
+            break
+        entries.append(entry)
+    return description + (" Agents: " + "; ".join(entries) if entries else "")
 
 
 INSTRUCTIONS = (
-    "Delegate only large coherent packages (work you would otherwise do over many turns) with scope and an "
-    "acceptance check; do small and medium changes yourself, since every coordination turn costs caller context. "
-    "Use list_agents and honor data-routing policy (non-confidential-only routes: synthetic or non-sensitive data "
-    "only; allow_external only for non-confidential workspaces). Use delegate_blocking for one package or "
+    "Delegate only large coherent packages with scope and an acceptance check. Do small and medium changes yourself. "
+    "Choose workers using hints and observations in the delegate description. Use list_agents only if needed. "
+    "Honor data policy (non-confidential-only routes: synthetic or non-sensitive data "
+    "only; allow_external only for non-confidential workspaces). Never delegate to a worker using your own client "
+    "or subscription. Use delegate_blocking for one package or "
     "delegate_async followed by one wait_jobs call; never poll. Request compact results. Verify with one "
     "deterministic check and the diff, read files only where a check fails, never redo the worker's work; no "
     "recursive delegation or uncontrolled retries. Workers may have no shell: say so and run tests yourself. "
@@ -204,10 +250,20 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
         "list_providers": service.list_providers,
         "health_check": service.health_check,
     }
-    validators = {tool.name: Draft202012Validator(tool.inputSchema) for tool in TOOLS}
+    agents = {key: agent for key, agent in sorted(service.config.agents.items()) if agent.enabled}
+    tools = _make_tools(list(agents))
+    validators = {tool.name: Draft202012Validator(tool.inputSchema) for tool in tools}
 
     async def list_tools() -> list[Tool]:
-        return TOOLS
+        if not agents:
+            return tools
+        observed = service.agent_observations.get()
+        return [
+            tool.model_copy(update={"description": _delegate_description(tool.description or "", agents, observed)})
+            if tool.name in _DELEGATION_TOOLS
+            else tool
+            for tool in tools
+        ]
 
     async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
         # The default SDK validation error can echo a failing prompt, field or value.

@@ -43,7 +43,7 @@ def test_refresh_from_old_block_preserves_neighbors_in_place(profile):
         "Neighbor before.\n\n"
         "<!-- frontierease-delegation-start -->\n"
         "## FrontierEase delegation\n\n"
-        "In FrontierEase projects, old v0.2 text.\n"
+        "Prefer DeepSeek. Codex never delegates to Codex.\n"
         "<!-- frontierease-delegation-end -->\n"
         "Neighbor after.\n"
     )
@@ -51,10 +51,12 @@ def test_refresh_from_old_block_preserves_neighbors_in_place(profile):
     updated = path.read_text()
     assert updated.startswith("Neighbor before.\n")
     assert updated.endswith("Neighbor after.\n")
-    assert "old v0.2 text" not in updated
-    assert "In FrontierEase projects" not in updated
+    assert "Prefer DeepSeek" not in updated
+    assert "your own client or subscription" in updated
     assert updated.count(setup.START) == 1
     assert updated.count(setup.END) == 1
+    assert setup.main(["--instructions"]) == 0
+    assert path.read_text() == updated
     assert setup.main(["--remove"]) == 0
     assert path.read_text() == "Neighbor before.\nNeighbor after.\n"
 

@@ -4,9 +4,9 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Advertise enabled agents in the delegation tool schemas and show optional operator hints and recent production observations in worker discovery.
 - Measure changed files and line diffs server-side for `write=true` delegations (`workspace_changes.py`), expose `changed_files`, `changed_files_truncated`, and `changed_lines` in job projections, record `files_changed`/`lines_added`/`lines_removed` in `TaskMetrics`, and emit `change_size` `QualityObservation` records in `usage/autoeval.py`.
 - Add the worker report contract (`AppConfig.worker_report_contract`, `AgentConfig.worker_report_contract`): append the structured `CHANGED:`/`CHECKS:`/`OPEN:` footer to delegation prompts (subject to `MAX_PROMPT_BYTES`) and extract that self-report block into `jobs._project` `summary` (up to 480 chars) while keeping `changed_files` server-measured.
-
 - Record every real delegation automatically in the local evaluation store (workflow, worker configuration, queue/startup/execution/inference spans, technical outcome, retries, cancellation, session continuations, caller blocking waits); `usage sync` backfills existing telemetry; opt out with `FRONTIEREASE_AUTO_EVALUATION=0`.
 - Add everyday evaluation reports: `report workflow`, `--origin production|benchmark`, `--period today|week`, coverage counts and distinguishable worker profiles; production observations never claim savings.
 - Compact `list_agents`: unknown capabilities and uninstalled ACP registry agents are counted instead of listed, cutting the caller-context cost of discovery (about 10x on the reference profile).

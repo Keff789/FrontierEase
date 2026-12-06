@@ -69,6 +69,8 @@ frontierease report timing --origin production --period week
 frontierease report workflow WORKFLOW_ID
 ```
 
+The MCP `list_agents` tool summarizes the last 30 days of finished delegations for each configured agent ID with a known production workflow. It reports technical completions over all included tasks, acceptances over caller-reviewed tasks, median task duration, median effective output tokens per second where measured, and the number of timeouts. Partial acceptance and rejection count as reviews. The throughput calculation uses the backend round-trip time. Unavailable measurements and acceptance without reviews are `null`. These summaries are descriptive and do not drive routing.
+
 API-equivalent cost is a price-catalog calculation, not money saved; prices come from an operator-supplied,
 versioned catalog.
 

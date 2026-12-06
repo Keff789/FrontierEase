@@ -45,6 +45,7 @@ models:
 agents:
   local-coder:
     backend: opencode
+    hint: Suitable for bounded coding and analysis on the local runtime.
     enabled: false
     locality: local
     models: [local-model]
@@ -52,6 +53,7 @@ agents:
     max_parallel: 1
   codex:
     backend: codex
+    hint: Suitable for larger implementation and review packages when external use is approved.
     enabled: false
     locality: external
     models: [codex-default]

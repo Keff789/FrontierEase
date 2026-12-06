@@ -316,6 +316,10 @@ class TelemetryStore:
                     task_id TEXT PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,
                     owner_id TEXT NOT NULL CHECK(length(owner_id)=64 AND owner_id NOT GLOB '*[^0-9a-f]*')
                 )""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS task_agents (
+                    task_id TEXT PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,
+                    agent_id TEXT NOT NULL
+                )""")
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -344,10 +348,12 @@ class TelemetryStore:
         parent_task_id: str | None = None,
         usage_scope: str = "direct",
         owner_id: str | None = None,
+        agent_id: str | None = None,
     ) -> TaskRecord:
         """Start a task and optionally bind it to a trusted caller in the same transaction."""
         _validate_owner_id(owner_id)
         _validate_metadata(backend, "backend", optional=False)
+        _validate_metadata(agent_id, "agent_id")
         for name, value in (("model", model), ("model_version", model_version), ("agent_version", agent_version)):
             _validate_metadata(value, name)
         if usage_scope not in {"direct", "aggregate"}:
@@ -389,6 +395,8 @@ class TelemetryStore:
             connection.execute(query, tuple(values.values()))
             if owner_id is not None:
                 connection.execute("INSERT INTO task_owners(task_id,owner_id) VALUES (?,?)", (task_id, owner_id))
+            if agent_id is not None:
+                connection.execute("INSERT INTO task_agents(task_id,agent_id) VALUES (?,?)", (task_id, agent_id))
             return record
 
     def finish_task(

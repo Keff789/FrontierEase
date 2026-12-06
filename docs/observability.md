@@ -41,6 +41,8 @@ The MCP service binds newly created tasks to a random internal owner for that se
 
 Prioritize report_feedback and report_issue plus automatic failure capture; add query tools as required. Task results should expose an ID for correlation. Validate task existence, authorized access and schema; define how duplicate submissions and corrections are handled. Distinguish reporter assertions from server-observed facts. Record test evidence as independently verified only when a trusted verifier actually ran. Do not make subjective scores mandatory. Keep simple consultations lightweight; capture missing feedback explicitly for delegated work.
 
+Worker discovery joins local telemetry with the evaluation records in the neighboring `usage.sqlite3` and caches the result for 60 seconds per server. New delegation records include the configured agent ID. Historical records without that ID remain readable and are excluded from agent summaries. A missing or unreadable database leaves observations unavailable. Discovery reads counts, outcomes and measurements without recording prompt, file or output contents.
+
 Example proposed feedback payload (synthetic):
 
 ```json

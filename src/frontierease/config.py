@@ -26,6 +26,10 @@ _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 _REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]{0,127})\}\Z")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+\-]{0,255}\Z")
+_HINT_URL = re.compile(
+    r"\b[a-z][a-z0-9+.-]*://|(?<!\w)//|\b(?:www\.|(?:https?|ftp|ssh|mailto|data|file|urn|tel):)",
+    re.IGNORECASE,
+)
 _MAX_CONFIG_BYTES = 1_048_576
 
 
@@ -263,6 +267,7 @@ class ACPProfile(_Record):
 class AgentConfig(_CapableRecord):
     backend: AgentBackend
     executable: str | None = None
+    hint: str | None = Field(default=None, max_length=160)
     acp_args: list[str] = Field(default_factory=list, max_length=32, repr=False)
     acp_executable_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
     acp_profile: ACPProfile | None = Field(default=None, repr=False)
@@ -280,6 +285,13 @@ class AgentConfig(_CapableRecord):
     max_parallel: int = Field(default=1, ge=1, le=64)
     allowed_tasks: list[Literal["delegate"]] = Field(default_factory=_default_agent_tasks)
     worker_report_contract: bool | None = None
+
+    @field_validator("hint")
+    @classmethod
+    def valid_hint(cls, value: str | None) -> str | None:
+        if value is not None and (not value.isprintable() or _HINT_URL.search(value)):
+            raise ValueError("Agent hint must be printable text without URLs")
+        return value
 
     @field_validator("executable")
     @classmethod

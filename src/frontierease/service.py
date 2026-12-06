@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from . import api, cli
 from .adapters import AGENT_ROUTES
+from .agent_observations import AgentObservations
 from .capabilities import (
     Capability,
     Layer,
@@ -156,6 +157,7 @@ class Service:
             SharedScheduler(config.shared_scheduling.state_directory) if config.shared_scheduling else None
         )
         self.telemetry = telemetry
+        self.agent_observations = AgentObservations(telemetry.path)
         self._owner_id = secrets.token_hex(32)
         self._active: Counter[str | tuple[str, str]] = Counter()
         self._workspaces: list[tuple[Path, bool]] = []
@@ -337,10 +339,10 @@ class Service:
     def list_agents(self) -> dict[str, Any]:
         from .acp_runtime import discover_local_acp
 
-        # Compact by design: this result enters the caller's premium context on every delegation workflow. Entries
-        # whose value is unknown are counted, not repeated; uninstalled ACP registry agents are counted, not listed.
+        # Uninstalled ACP registry agents are counted rather than listed.
         registry = discover_local_acp()
         installed = [entry for entry in registry if entry.get("executable_found")]
+        observed = self.agent_observations.get() if self.config.agents else {}
         return {
             "acp_registry": installed,
             "acp_registry_not_installed": len(registry) - len(installed),
@@ -351,6 +353,8 @@ class Service:
                     "locality": agent.locality,
                     "enabled": agent.enabled,
                     "models": agent.models,
+                    "hint": agent.hint,
+                    "observed": observed[key].copy() if key in observed else None,
                     **_known_capabilities(describe_capabilities([Layer("agent", agent.capabilities)])),
                     "executable_found": shutil.which(str(agent.executable or agent.backend), path=cli.SAFE_PATH)
                     is not None,
@@ -512,6 +516,7 @@ class Service:
             model=model_key if model else None,
             model_version=model.version if model else None,
             owner_id=self._owner_id,
+            agent_id=agent_key if operation == "delegate" and agent and agent.enabled else None,
         )
         handle_in = args.get("session_handle")
         workflow_id = self._handle_workflow.get(handle_in, record.task_id) if isinstance(handle_in, str) else None

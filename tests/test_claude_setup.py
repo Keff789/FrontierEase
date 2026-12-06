@@ -111,7 +111,7 @@ def test_old_block_replaced_in_place(profile):
         "Before.\n\n"
         "<!-- frontierease-delegation-start -->\n"
         "## FrontierEase delegation\n\n"
-        "In FrontierEase projects, old v0.2 text.\n"
+        "Prefer DeepSeek. Codex never delegates to Codex.\n"
         "<!-- frontierease-delegation-end -->\n"
         "After.\n"
     )
@@ -119,10 +119,12 @@ def test_old_block_replaced_in_place(profile):
     updated = path.read_text()
     assert updated.startswith("Before.\n")
     assert updated.endswith("After.\n")
-    assert "old v0.2 text" not in updated
-    assert "In FrontierEase projects" not in updated
+    assert "Prefer DeepSeek" not in updated
+    assert "your own client or subscription" in updated
     assert updated.count(setup.START) == 1
     assert updated.count(setup.END) == 1
+    assert invoke("--instructions") == 0
+    assert path.read_text() == updated
 
 
 @pytest.mark.parametrize(
