@@ -182,15 +182,14 @@ TOOLS += [
 
 
 INSTRUCTIONS = (
-    "Delegation-first: before substantial implementation consider delegating coherent implementation, "
-    "debugging, analysis, test and documentation packages with explicit scope and acceptance criteria to "
-    "approved workers via these tools. Use list_agents for configured workers and honor data-routing policy "
-    "(unencrypted or non-confidential-only routes: synthetic or explicitly non-sensitive data only; set "
-    "allow_external only for non-confidential workspaces). Use "
-    "delegate_blocking for one package or delegate_async followed by one wait_jobs call; never poll. Request "
-    "compact results and file artifacts in the approved workspace, verify results independently, work directly "
-    "when delegation is unsuitable or inefficient, avoid recursive delegation and uncontrolled retries. "
-    "Workers may have no shell: say so in the prompt and run tests yourself. Unknown usage stays unknown."
+    "Delegate only large coherent packages (work you would otherwise do over many turns) with scope and an "
+    "acceptance check; do small and medium changes yourself, since every coordination turn costs caller context. "
+    "Use list_agents and honor data-routing policy (non-confidential-only routes: synthetic or non-sensitive data "
+    "only; allow_external only for non-confidential workspaces). Use delegate_blocking for one package or "
+    "delegate_async followed by one wait_jobs call; never poll. Request compact results. Verify with one "
+    "deterministic check and the diff, read files only where a check fails, never redo the worker's work; no "
+    "recursive delegation or uncontrolled retries. Workers may have no shell: say so and run tests yourself. "
+    "After substantial delegated work call review_task once. Unknown usage stays unknown."
 )
 
 
