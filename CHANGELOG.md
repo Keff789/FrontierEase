@@ -4,6 +4,12 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Record every real delegation automatically in the local evaluation store (workflow, worker configuration, queue/startup/execution/inference spans, technical outcome, retries, cancellation, session continuations, caller blocking waits); `usage sync` backfills existing telemetry; opt out with `FRONTIEREASE_AUTO_EVALUATION=0`.
+- Add everyday evaluation reports: `report workflow`, `--origin production|benchmark`, `--period today|week`, coverage counts and distinguishable worker profiles; production observations never claim savings.
+- Compact `list_agents`: unknown capabilities and uninstalled ACP registry agents are counted instead of listed, cutting the caller-context cost of discovery (about 10x on the reference profile).
+- Benchmark runner: native parallel arm for Claude Code and isolation tests for every arm kind.
+- Document remote access (SSH stdio today; authenticated Streamable HTTP planned) in `docs/remote-access.md`.
+
 - Add structured quality feedback dimensions (`requirement_completeness`, `independent_tests`, `corrective_actor`, `final_quality`) in `feedback.py` and telemetry schema v6, the atomic `review_task` MCP tool and `Service.review_task`, and review guidance in `scripts/instructions_block.py`.
 - Add the evaluation foundation: separate quality, timing, intervention and requirement-fidelity records with provenance, worker performance profiles, `report quality|workers|timing`, `usage record|contract`, isolated-profile benchmark arms with arm kinds, and a complexity-classified benchmark suite with a four-module L fixture (see `docs/usage-reporting.md`).
 - Add optional `first_token_timeout_seconds` on `EndpointConfig`/`ResolvedEndpoint`, incremental SSE first-token detection and `first_token` timeout diagnostics in the OpenCode relay, millisecond `options.timeout` in generated OpenCode configs, and documentation for slow self-hosted endpoint timeout profiles.
