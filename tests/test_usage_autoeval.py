@@ -265,11 +265,12 @@ def test_span_positions_queue_startup_and_inference(tmp_path: Path) -> None:
     assert set(by_kind) == {"worker_execution", "queue", "worker_startup", "inference"}
 
     exec_sp = by_kind["worker_execution"]
-    start = exec_sp.start_ms
+    start = by_kind["queue"].start_ms
     end = exec_sp.end_ms
     assert end - start == 1000.0
+    # Execution excludes the measured queue wait, so serialized jobs never look parallel.
+    assert exec_sp.start_ms == start + 100.0
 
-    assert by_kind["queue"].start_ms == start
     assert by_kind["queue"].end_ms == start + 100.0
     assert by_kind["queue"].basis == "measured"
 

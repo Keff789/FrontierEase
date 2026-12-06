@@ -145,3 +145,22 @@ async def test_auto_evaluation_can_be_disabled(tmp_path, monkeypatch):
     monkeypatch.setattr("frontierease.cli.run_agent", runner)
     await svc.execute("delegate", args(tmp_path))
     assert not (tmp_path / "usage.sqlite3").exists()
+
+
+@pytest.mark.asyncio
+async def test_clean_reviewed_result_is_first_pass_and_failed_tests_are_not(tmp_path, monkeypatch):
+    svc = make_service(tmp_path)
+
+    async def runner(*_args, **_kwargs):
+        return AgentResult("ok", "1.0", {})
+
+    monkeypatch.setattr("frontierease.cli.run_agent", runner)
+    clean = (await svc.execute("delegate", args(tmp_path)))["task_id"]
+    broken = (await svc.execute("delegate", args(tmp_path)))["task_id"]
+    svc.review_task({"task_id": clean, "caller_evaluation": "accepted", "independent_tests": "passed",
+                     "corrective_actor": "none", "rework": 0})
+    svc.review_task({"task_id": broken, "caller_evaluation": "rejected", "independent_tests": "failed"})
+    store = store_of(svc)
+    assert store.dispositions(task_id=clean)[0].first_pass is True
+    failed = store.dispositions(task_id=broken)[0]
+    assert failed.artifact_correct is False and failed.first_pass is False

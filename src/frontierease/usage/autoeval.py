@@ -89,11 +89,14 @@ def _build_spans(task: TaskRecord, workflow_id: str) -> list[TimeSpan]:
     worker = task.model or task.backend
     candidates: list[TimeSpan] = []
 
-    if ended_ms > started_ms:
+    # The task record starts at admission; a measured queue wait (workspace or resource lease) is not execution,
+    # so execution starts after it. Otherwise serialized jobs would look parallel.
+    exec_start = started_ms + float(task.metrics.queue_ms or 0.0)
+    if ended_ms > exec_start:
         candidates.append(
             TimeSpan(
                 kind="worker_execution",
-                start_ms=started_ms,
+                start_ms=exec_start,
                 end_ms=ended_ms,
                 side="server",
                 workflow_id=workflow_id,
@@ -278,6 +281,11 @@ def _sync_single_task(
             mapped = _CALLER_EVAL_TO_DISPOSITION.get(str(fb.value))
             if mapped is not None:
                 disposition = mapped
+                latest_fb_at = fb.recorded_at
+        elif fb.dimension == "independent_tests" and "verifier_verdict" not in by_dimension:
+            # Caller-run independent tests are verification evidence unless an operator verdict exists.
+            if fb.value in ("passed", "failed"):
+                artifact_correct = fb.value == "passed"
                 latest_fb_at = fb.recorded_at
         elif fb.dimension == "verifier_verdict":
             if fb.value == "passed":
