@@ -46,7 +46,7 @@ def test_rejected_unavailable_tool_attempt_stays_fatal_even_with_a_final_answer(
         {
             "type": "tool_use",
             "part": {
-                "tool": "bash",
+                "tool": "edit",
                 "state": {"status": "error", "error": "Model tried to call unavailable tool 'invalid'."},
             },
         },

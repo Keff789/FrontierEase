@@ -64,7 +64,11 @@ TOOL_ERROR_PATTERNS = {
     for name, pattern in (
         ("read_before_write", r"\bmust read (?:the )?file\b|\bread[- ]before[- ]writ(?:e|ing)\b"),
         ("file_not_found", r"\b(?:file not found|no such file or directory|enoent)\b"),
-        ("permission", r"\b(?:permission denied|access denied|not permitted|eacces|eperm)\b"),
+        (
+            "permission",
+            r"\b(?:permission denied|access denied|not permitted|eacces|eperm)\b"
+            r"|rule which prevents you from using|unavailable tool",
+        ),
         (
             "invalid_arguments",
             r"\b(?:invalid (?:tool )?(?:arguments?|parameters?|input)|validation error|schema mismatch)\b",

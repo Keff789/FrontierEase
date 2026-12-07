@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from .cli_diagnostics import CLIStreamCapture, observe_cli
+from .cli_diagnostics import CLIStreamCapture, observe_cli, tool_error_category
 from .cli_text import final_text
 from .errors import BackendError, CLIFailureSource
 from .relay import endpoint_relay as _endpoint_relay
@@ -644,9 +644,7 @@ def _normalize_metrics(metadata: dict[str, Any], backend: str) -> TaskMetricsVal
     cached = (
         source.get("cached_input_tokens")
         if backend == "codex"
-        else cache.get("read")
-        if isinstance(cache, dict)
-        else None
+        else cache.get("read") if isinstance(cache, dict) else None
     )
     if type(cached) is int and 0 <= cached <= 2**63 - 1:
         result["cache_read_tokens"] = cached
@@ -749,7 +747,9 @@ _MUTATING_TOOLS = frozenset({"edit", "write", "patch", "multiedit", "apply_patch
 def _tool_target(raw_input: object) -> object:
     if not isinstance(raw_input, dict):
         return None
-    return next((raw_input[key] for key in ("filePath", "file_path", "path") if isinstance(raw_input.get(key), str)), None)
+    return next(
+        (raw_input[key] for key in ("filePath", "file_path", "path") if isinstance(raw_input.get(key), str)), None
+    )
 
 
 def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: bool = False) -> AgentResult:
@@ -785,7 +785,14 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             target = _tool_target(raw_input)
             if isinstance(state, dict) and state.get("status") == "error":
                 tool_error = True
-                if not isinstance(tool, str) or tool in _MUTATING_TOOLS:
+                error_text = state.get("error")
+                # A shell call refused by the permission policy never ran and changed nothing; claimed test runs are
+                # covered by the report contract and server-side verification. Refused edits and writes stay fatal:
+                # a worker could claim a change that never happened.
+                refused_shell = (
+                    tool == "bash" and isinstance(error_text, str) and tool_error_category(error_text) == "permission"
+                )
+                if not refused_shell and (not isinstance(tool, str) or tool in _MUTATING_TOOLS):
                     unrecovered.add((str(tool), target))
             elif isinstance(state, dict) and state.get("status") == "completed" and isinstance(tool, str):
                 unrecovered.discard((tool, target))

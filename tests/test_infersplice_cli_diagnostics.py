@@ -407,3 +407,23 @@ def test_read_only_tool_failure_still_fails_an_unclean_run() -> None:
     stdout = _tool_event("grep", "error", "denied") + '{"type":"error","error":{"name":"x"}}\n' + _CLEAN_END
     with pytest.raises(BackendError, match="^cli_failed$"):
         cli._parse_cli_output(stdout, "opencode", 0)
+
+
+_REFUSED = "Error: The user has specified a rule which prevents you from using this specific tool call."
+
+
+def test_policy_refused_shell_call_never_ran_and_does_not_fail_a_clean_run() -> None:
+    assert cli._parse_cli_output(_tool_event("bash", "error", _REFUSED) + _CLEAN_END, "opencode", 0).text == "Done"
+    assert tool_error_category(_REFUSED) == "permission"
+
+
+@pytest.mark.parametrize("tool", ["edit", "write"])
+def test_policy_refused_edit_stays_fatal_because_its_success_could_be_claimed(tool: str) -> None:
+    with pytest.raises(BackendError, match="^cli_failed$"):
+        cli._parse_cli_output(_tool_event(tool, "error", _REFUSED) + _CLEAN_END, "opencode", 0)
+
+
+def test_failed_write_that_ran_stays_fatal() -> None:
+    stdout = _tool_event("write", "error", "EISDIR: illegal operation on a directory", path="pkg") + _CLEAN_END
+    with pytest.raises(BackendError, match="^cli_failed$"):
+        cli._parse_cli_output(stdout, "opencode", 0)

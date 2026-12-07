@@ -4,6 +4,7 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- A shell call refused by the OpenCode permission policy no longer fails a cleanly finished run; refused edits and writes stay fatal.
 - Reject an invalid `verify` request at submission with the allowed arguments per check (`verify_rules`).
 - Instructions: split large work into whole modules with their tests and hand them to self-hosted workers in parallel.
 - Add `external_approved` for external agents the operator approved for workspace data; callers need no `allow_external`, `confidential` still blocks.
