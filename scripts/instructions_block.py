@@ -29,7 +29,7 @@ _BODY_TEMPLATE = (
     "honor data, workspace and provider policy.\n\n"
     "Plan before writing code: split large work into independent modules with stated interfaces and hand whole "
     "modules (implementation plus their tests) to self-hosted workers in parallel, one package per worker, via "
-    "delegate_async; keep shared interfaces, integration and final verification yourself and collect results with "
+    "delegate_async, declaring each package's paths; keep shared interfaces, integration and final verification yourself and collect results with "
     "one wait_jobs call (delegate_blocking only when nothing else is left). Never poll.\n\n"
     "Verify with the deterministic acceptance check (tests, validator, type check) and the diff; read files only "
     "where a check fails and never redo the worker's work. On a failed check send the failure once to the same "

@@ -69,6 +69,35 @@ class OperationArguments(TypedDict, total=False):
     session_handle: str
     stream: bool
     verify: dict[str, Any]
+    paths: list[str]
+
+
+MAX_DECLARED_PATHS = 64
+
+
+def resolve_declared_paths(raw: Any, workspace: Path, write: bool) -> tuple[Path, ...] | None:
+    """Workspace-relative files or directories a write package may change; ``None`` means the whole workspace."""
+    if raw is None:
+        return None
+    if not write or not isinstance(raw, list) or not 1 <= len(raw) <= MAX_DECLARED_PATHS:
+        raise BackendError("invalid_paths")
+    resolved: list[Path] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip() or "\0" in item:
+            raise BackendError("invalid_paths")
+        relative = Path(item)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise BackendError("invalid_paths")
+        target = (workspace / relative).resolve(strict=False)
+        if target == workspace or not target.is_relative_to(workspace):
+            raise BackendError("invalid_paths")
+        resolved.append(target)
+    return tuple(sorted(set(resolved)))
+
+
+def _in_scope(workspace: Path, relative: str, paths: tuple[Path, ...]) -> bool:
+    target = workspace / relative
+    return any(target == path or target.is_relative_to(path) for path in paths)
 
 
 class FeedbackArguments(TypedDict, total=False):
@@ -178,7 +207,7 @@ class Service:
         self.agent_observations = AgentObservations(telemetry.path)
         self._owner_id = secrets.token_hex(32)
         self._active: Counter[str | tuple[str, str]] = Counter()
-        self._workspaces: list[tuple[Path, bool]] = []
+        self._workspaces: list[tuple[tuple[Path, ...], bool]] = []
         self._sessions: OrderedDict[str, _Continuation] = OrderedDict()
         self._native_states: dict[Path, Cleanup] = {}
         self._native_inflight: set[Path] = set()
@@ -364,6 +393,13 @@ class Service:
         workspace = cli.validate_workspace(str(args.get("workspace")), tuple(Path(p) for p in self.config.workspaces))
         validate_verification(args["verify"], self.config, workspace, agent)
 
+    def precheck_paths(self, args: dict[str, Any]) -> None:
+        """Reject invalid declared paths at submission, before a job is queued."""
+        if args.get("paths") is None:
+            return
+        workspace = cli.validate_workspace(str(args.get("workspace")), tuple(Path(p) for p in self.config.workspaces))
+        resolve_declared_paths(args["paths"], workspace, bool(args.get("write", False)))
+
     def verification_rules(self) -> dict[str, Any]:
         """What callers may pass per configured check; argv and paths stay private."""
         return {
@@ -450,26 +486,34 @@ class Service:
 
     @contextmanager
     def _slot(
-        self, limits: dict[str | tuple[str, str], int], workspace: Path | None = None, write: bool = False
+        self,
+        limits: dict[str | tuple[str, str], int],
+        workspace: Path | None = None,
+        write: bool = False,
+        paths: tuple[Path, ...] | None = None,
     ) -> Iterator[None]:
         # No await between checking a lease and taking it on this event loop.
         limits = {"total": self.config.max_parallel, **limits}
         if any(self._active[key] >= limit for key, limit in limits.items()):
             raise BackendError("busy")
-        if workspace is not None and any(
-            (write or other_write) and (workspace.is_relative_to(path) or path.is_relative_to(workspace))
-            for path, other_write in self._workspaces
+        scope = (paths or (workspace,)) if workspace is not None else ()
+        if any(
+            (write or other_write) and (mine.is_relative_to(other) or other.is_relative_to(mine))
+            for other_scope, other_write in self._workspaces
+            for other in other_scope
+            for mine in scope
         ):
             raise BackendError("workspace_busy")
         self._active.update(limits.keys())
-        if workspace is not None:
-            self._workspaces.append((workspace, write))
+        entry = (scope, write)
+        if scope:
+            self._workspaces.append(entry)
         try:
             yield
         finally:
             self._active.subtract(limits.keys())
-            if workspace is not None:
-                self._workspaces.remove((workspace, write))
+            if scope:
+                self._workspaces.remove(entry)
 
     @asynccontextmanager
     async def _admit(
@@ -479,10 +523,11 @@ class Service:
         write: bool = False,
         *,
         provider: str,
+        paths: tuple[Path, ...] | None = None,
     ) -> AsyncIterator[None]:
         shared, scheduler = self.config.shared_scheduling, self._scheduler
         if shared is None or scheduler is None:
-            with self._slot(limits, workspace, write), watch_workers():
+            with self._slot(limits, workspace, write, paths), watch_workers():
                 yield
             return
         resources = {":".join(key) if isinstance(key, tuple) else key: limit for key, limit in limits.items()}
@@ -502,7 +547,11 @@ class Service:
         started = time.monotonic()
         try:
             grant = await scheduler.acquire(
-                resources, workspace=workspace, write=write, queue_timeout_seconds=self.config.job_queue_timeout_seconds
+                resources,
+                workspace=workspace,
+                write=write,
+                paths=paths,
+                queue_timeout_seconds=self.config.job_queue_timeout_seconds,
             )
         finally:
             observations = _queue_observations.get()
@@ -756,7 +805,8 @@ class Service:
             if args.get("verify") is not None
             else None
         )
-        async with self._admit(limits, workspace, write, provider=model.provider):
+        paths = resolve_declared_paths(args.get("paths"), workspace, write)
+        async with self._admit(limits, workspace, write, provider=model.provider, paths=paths):
             native = agent.backend == "opencode" and agent.opencode_session_continuation
             scope = self._session_scope(args, agent, model, endpoint)
             continuation = self._claim_session(args, agent, model, scope=scope)
@@ -862,7 +912,17 @@ class Service:
                 if before_snapshot is not None and changes_out is not None:
                     after_snapshot = await _safe_snapshot(workspace)
                     if after_snapshot is not None:
-                        changes_out.update(diff_workspace_changes(before_snapshot, after_snapshot).to_dict())
+                        change_set = diff_workspace_changes(before_snapshot, after_snapshot)
+                        outside: list[str] = []
+                        if paths is not None and change_set.files is not None:
+                            # Concurrent packages share the workspace: report only this package's paths
+                            # as its changes, and name the rest without attributing them.
+                            inside = tuple(item for item in change_set.files if _in_scope(workspace, item.path, paths))
+                            outside = sorted(item.path for item in change_set.files if item not in inside)
+                            change_set = replace(change_set, files=inside, total_files=len(inside))
+                        changes_out.update(change_set.to_dict())
+                        if outside:
+                            changes_out["outside_paths"] = outside[:MAX_DECLARED_PATHS]
                 if data_directory is not None:
                     self._native_inflight.discard(data_directory)
                     if not any(item.data_directory == data_directory for item in self._sessions.values()):

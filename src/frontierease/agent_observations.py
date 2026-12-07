@@ -24,7 +24,7 @@ _RECENT_PRODUCTION = """
       -- Requests refused by policy before a worker started say nothing about the worker.
       AND COALESCE(t.error_class, '') NOT IN (
         'external_denied', 'workspace_denied', 'permission_denied', 'model_not_allowed', 'agent_unavailable',
-        'invalid_verification', 'prompt_too_large', 'recursive_delegation'
+        'invalid_verification', 'invalid_paths', 'prompt_too_large', 'recursive_delegation'
       )
     GROUP BY t.task_id
     HAVING COUNT(*) = 1 AND MAX(w.workflow_id) IS NOT NULL AND MAX(w.arm) IS NULL
