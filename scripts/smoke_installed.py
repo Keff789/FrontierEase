@@ -66,14 +66,17 @@ async def main() -> None:
                 "list_models",
                 "list_providers",
                 "report_feedback",
+                "review_task",
                 "report_issue",
             }
             for tool, field in (("list_models", "models"), ("list_agents", "agents"), ("list_providers", "providers")):
                 result = await session.call_tool(tool, {})
                 assert not result.isError and json.loads(result.content[0].text)[field] == []
             registry = await session.call_tool("list_agents", {})
-            hints = json.loads(registry.content[0].text)["acp_registry"]
-            assert any(hint["id"] == "antigravity" for hint in hints)
+            listing = json.loads(registry.content[0].text)
+            # Installed registry agents are listed; the remainder is only counted (compact caller context).
+            assert all(hint["executable_found"] for hint in listing["acp_registry"])
+            assert len(listing["acp_registry"]) + listing["acp_registry_not_installed"] >= 1
             health = await session.call_tool("health_check", {})
             assert not health.isError and json.loads(health.content[0].text)["ok"]
             denied = await session.call_tool("ask", {"model": "unconfigured", "prompt": "synthetic smoke"})

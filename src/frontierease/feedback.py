@@ -13,6 +13,10 @@ FeedbackDimension = Literal[
     "failure_category",
     "api_compatibility",
     "improvement_area",
+    "requirement_completeness",
+    "independent_tests",
+    "corrective_actor",
+    "final_quality",
     "retries",
     "rework",
 ]
@@ -49,6 +53,13 @@ FeedbackEnumValue = Literal[
     "resource_efficiency",
     "permissions",
     "configuration",
+    "complete",
+    "partial",
+    "incomplete",
+    "original_worker",
+    "other_worker",
+    "primary_agent",
+    "human",
 ]
 FeedbackValue = int | FeedbackEnumValue
 
@@ -83,6 +94,10 @@ ENUM_VALUES: Mapping[FeedbackDimension, tuple[FeedbackEnumValue, ...]] = Mapping
             "permissions",
             "configuration",
         ),
+        "requirement_completeness": ("complete", "partial", "incomplete", "not_checked"),
+        "independent_tests": ("passed", "failed", "not_run", "inconclusive"),
+        "corrective_actor": ("none", "original_worker", "other_worker", "primary_agent", "human"),
+        "final_quality": ("accepted", "partially_accepted", "rejected", "not_evaluated"),
     }
 )
 FEEDBACK_DIMENSIONS: tuple[FeedbackDimension, ...] = (*ENUM_VALUES, *COUNT_DIMENSIONS)

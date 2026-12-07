@@ -139,6 +139,31 @@ def check(task: str, root: Path):
         expect_error(ValueError, median, [])
         assert counts("Hello, HELLO! 42 world_under") == {"hello": 2, "world": 1, "under": 1}
         assert counts("") == {}
+    elif task == "parallel-suite":
+        slugify = module(root, "slug").slugify
+        assert slugify("  Hello, World!! 42 ") == "hello-world-42"
+        assert slugify("---") == "" and slugify("a__b") == "a-b"
+        ring = module(root, "ring").RingBuffer
+        buffer = ring(2)
+        for item in (1, 2, 3):
+            buffer.append(item)
+        assert buffer.items() == [2, 3] and len(buffer) == 2
+        for bad in (0, -1, "3", True):
+            expect_error(ValueError, ring, bad)
+        roman = module(root, "roman")
+        assert roman.to_roman(1994) == "MCMXCIV" and roman.to_roman(4) == "IV" and roman.to_roman(3999) == "MMMCMXCIX"
+        assert roman.from_roman("MCMXCIV") == 1994
+        assert all(roman.from_roman(roman.to_roman(n)) == n for n in range(1, 4000))
+        for bad_number in (0, 4000):
+            expect_error(ValueError, roman.to_roman, bad_number)
+        for bad_numeral in ("IIII", "VX", "IC", ""):
+            expect_error(ValueError, roman.from_roman, bad_numeral)
+        matrix = module(root, "matrix")
+        original = [[1, 2, 3], [4, 5, 6]]
+        assert matrix.transpose(original) == [[1, 4], [2, 5], [3, 6]] and original == [[1, 2, 3], [4, 5, 6]]
+        assert matrix.matmul([[1, 2], [3, 4]], [[5, 6], [7, 8]]) == [[19, 22], [43, 50]]
+        expect_error(ValueError, matrix.matmul, [[1, 2]], [[1, 2]])
+        expect_error(ValueError, matrix.transpose, [[1, 2], [3]])
     else:
         raise ValueError(f"unknown coding task: {task}")
 

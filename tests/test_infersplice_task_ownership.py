@@ -96,7 +96,7 @@ def test_legacy_history_remains_readable_and_available_to_the_operator(tmp_path:
     store.finish_task(task.task_id, status="completed")
     with sqlite3.connect(path) as connection:
         connection.execute("DROP TABLE task_owners")
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
     migrated = TelemetryStore(path)
     assert migrated.get_task(task.task_id).status == "completed"
     client = Service(AppConfig(), migrated)
@@ -109,7 +109,7 @@ def test_legacy_history_remains_readable_and_available_to_the_operator(tmp_path:
     assert migrated.attach_feedback(task.task_id, Feedback("caller_evaluation", "accepted")).task_id == task.task_id
     assert migrated.attach_issue(task.task_id, Issue("configuration", "observed_symptom")).task_id == task.task_id
     with sqlite3.connect(path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
         assert connection.execute("SELECT COUNT(*) FROM task_owners").fetchone()[0] == 0
 
 

@@ -10,7 +10,7 @@ import shutil
 import tempfile
 import time
 from collections import Counter, OrderedDict
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from . import api, cli
 from .adapters import AGENT_ROUTES
+from .agent_observations import AgentObservations
 from .capabilities import (
     Capability,
     Layer,
@@ -31,6 +32,7 @@ from .capabilities import (
     operation_layer,
 )
 from .config import AgentConfig, AppConfig, ModelConfig, ResolvedEndpoint, resolve_endpoint, resolve_model_name
+from .debug_trace import capture_tool_trace
 from .diagnostics import TimeoutCapture, capture_timeouts, record_timeout
 from .endpoint_probes import probe_endpoint
 from .errors import BackendError
@@ -45,8 +47,11 @@ from .feedback import (
     IssueState,
 )
 from .scheduler import SharedScheduler
-from .telemetry import TaskMetrics, TelemetryStore
+from .telemetry import TaskMetrics, TaskMetricsValues, TelemetryStore
+from .verification import build_repair_prompt, run_verification, validate_verification
 from .worker_cleanup import Cleanup, current_cleanup, watch_workers
+from .workspace_changes import diff as diff_workspace_changes
+from .workspace_changes import snapshot as snapshot_workspace
 
 
 class OperationArguments(TypedDict, total=False):
@@ -63,6 +68,36 @@ class OperationArguments(TypedDict, total=False):
     optional_capabilities: dict[str, RequirementInput]
     session_handle: str
     stream: bool
+    verify: dict[str, Any]
+    paths: list[str]
+
+
+MAX_DECLARED_PATHS = 64
+
+
+def resolve_declared_paths(raw: Any, workspace: Path, write: bool) -> tuple[Path, ...] | None:
+    """Workspace-relative files or directories a write package may change; ``None`` means the whole workspace."""
+    if raw is None:
+        return None
+    if not write or not isinstance(raw, list) or not 1 <= len(raw) <= MAX_DECLARED_PATHS:
+        raise BackendError("invalid_paths")
+    resolved: list[Path] = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip() or "\0" in item:
+            raise BackendError("invalid_paths")
+        relative = Path(item)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise BackendError("invalid_paths")
+        target = (workspace / relative).resolve(strict=False)
+        if target == workspace or not target.is_relative_to(workspace):
+            raise BackendError("invalid_paths")
+        resolved.append(target)
+    return tuple(sorted(set(resolved)))
+
+
+def _in_scope(workspace: Path, relative: str, paths: tuple[Path, ...]) -> bool:
+    target = workspace / relative
+    return any(target == path or target.is_relative_to(path) for path in paths)
 
 
 class FeedbackArguments(TypedDict, total=False):
@@ -72,12 +107,39 @@ class FeedbackArguments(TypedDict, total=False):
     count: int
 
 
+class ReviewArguments(TypedDict, total=False):
+    task_id: Required[str]
+    caller_evaluation: FeedbackEnumValue
+    requirement_completeness: FeedbackEnumValue
+    independent_tests: FeedbackEnumValue
+    corrective_actor: FeedbackEnumValue
+    final_quality: FeedbackEnumValue
+    retries: int
+    rework: int
+
+
+_REVIEW_DIMENSIONS: tuple[FeedbackDimension, ...] = (
+    "caller_evaluation",
+    "requirement_completeness",
+    "independent_tests",
+    "corrective_actor",
+    "final_quality",
+    "retries",
+    "rework",
+)
+
+
 class IssueArguments(TypedDict, total=False):
     task_id: Required[str]
     category: Required[IssueCategory]
     basis: Required[IssueBasis]
     state: IssueState
     component: IssueComponent
+
+
+def _known_capabilities(capabilities: dict[str, Any]) -> dict[str, Any]:
+    known = {name: value for name, value in capabilities.items() if value.get("status") != "unknown"}
+    return {"capabilities": known, "unknown_capabilities": len(capabilities) - len(known)}
 
 
 @dataclass(frozen=True)
@@ -91,6 +153,45 @@ class _Continuation:
 _SESSION_LIMIT = 100
 _SESSION_TTL_SECONDS = 3600.0
 _SESSION_HANDLE = re.compile(r"[0-9a-f]{48}")
+_WORKER_REPORT_CONTRACT_BODY = (
+    "End your reply with at most 10 lines:\n"
+    "CHANGED: files\n"
+    "CHECKS: commands run and results, or none (no shell)\n"
+    "OPEN: open issues or none\n"
+    "Do not repeat code. Change existing files with small targeted edits instead of rewriting them, and write "
+    "large new files in several parts, so no single reply exceeds your output limit."
+)
+WORKER_REPORT_CONTRACT_SUFFIX = "\n\n" + _WORKER_REPORT_CONTRACT_BODY
+
+
+def _with_report_contract(prompt: str, *, enabled: bool) -> str:
+    if not enabled or prompt.rstrip().endswith(_WORKER_REPORT_CONTRACT_BODY):
+        return prompt
+    return prompt + WORKER_REPORT_CONTRACT_SUFFIX
+
+
+def _merge_agent_metrics(first: TaskMetricsValues, second: TaskMetricsValues) -> TaskMetricsValues:
+    """Sum numeric usage and timing fields across an initial run and a repair turn."""
+    merged: dict[str, Any] = dict(first)
+    for key, value in second.items():
+        if value is None or isinstance(value, bool):
+            continue
+        prev = merged.get(key)
+        if isinstance(prev, (int, float)) and not isinstance(prev, bool) and isinstance(value, (int, float)):
+            merged[key] = prev + value
+        else:
+            merged[key] = value
+    return merged  # type: ignore[return-value]
+
+
+async def _safe_snapshot(workspace: Path) -> Any:
+    """Inventory off the event loop; an inventory failure leaves changes unknown and never fails the task."""
+    try:
+        return await asyncio.shield(asyncio.to_thread(snapshot_workspace, workspace))
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - observational only
+        return None
 
 
 _queue_observations: ContextVar[list[float] | None] = ContextVar("queue_observations", default=None)
@@ -103,14 +204,63 @@ class Service:
             SharedScheduler(config.shared_scheduling.state_directory) if config.shared_scheduling else None
         )
         self.telemetry = telemetry
+        self.agent_observations = AgentObservations(telemetry.path)
         self._owner_id = secrets.token_hex(32)
         self._active: Counter[str | tuple[str, str]] = Counter()
-        self._workspaces: list[tuple[Path, bool]] = []
+        self._workspaces: list[tuple[tuple[Path, ...], bool]] = []
         self._sessions: OrderedDict[str, _Continuation] = OrderedDict()
         self._native_states: dict[Path, Cleanup] = {}
         self._native_inflight: set[Path] = set()
         self._session_timer: asyncio.TimerHandle | None = None
         self._closed = False
+        self.caller: str | None = None  # MCP client name, set by the transport when known
+        # Session continuations stay in the workflow of their first task (bounded like the session table).
+        self._handle_workflow: OrderedDict[str, str] = OrderedDict()
+        self._workflow_overrides: OrderedDict[str, str] = OrderedDict()
+
+    def _auto_evaluate(self, root_task_id: str) -> None:
+        """Mirror finished tasks and caller feedback into the evaluation store next to the telemetry database.
+
+        Best effort and local only: it never fails or delays a task by more than one SQLite write, makes no model
+        call, and can be disabled with FRONTIEREASE_AUTO_EVALUATION=0.
+        """
+        if os.environ.get("FRONTIEREASE_AUTO_EVALUATION", "1") == "0":
+            return
+        try:
+            from .usage.autoeval import sync_telemetry
+            from .usage.evalstore import EvaluationStore
+
+            store = EvaluationStore(self.telemetry.path.parent / "usage.sqlite3")
+            sync_telemetry(self.telemetry, store, caller=self.caller, root_task_id=root_task_id,
+                           workflow_overrides=self._workflow_overrides)
+        except Exception:  # noqa: BLE001 - evaluation is observational and must never break delegation
+            return
+
+    def record_blocking_wait(self, task_ids: list[str], start_ms: float, end_ms: float) -> None:
+        """Record one caller blocking wait (delegate_blocking, wait_job, wait_jobs) per affected workflow.
+
+        The wait is measured at the server; overlapping waits of one workflow are merged by the timing report, never
+        summed. Unfinished jobs have no task yet and contribute nothing.
+        """
+        if os.environ.get("FRONTIEREASE_AUTO_EVALUATION", "1") == "0" or end_ms <= start_ms:
+            return
+        try:
+            from .usage.evalstore import EvaluationStore
+            from .usage.evaluation import TimeSpan
+
+            store = EvaluationStore(self.telemetry.path.parent / "usage.sqlite3")
+            spans = []
+            for workflow in sorted({self._workflow_of(task_id) for task_id in task_ids}):
+                spans.append(TimeSpan(kind="primary_blocking_wait", start_ms=start_ms, end_ms=end_ms, side="server",
+                                      workflow_id=workflow, basis="measured"))
+            store.add_spans(spans)
+        except Exception:  # noqa: BLE001 - observational only
+            return
+
+    def _workflow_of(self, task_id: str) -> str:
+        if task_id in self._workflow_overrides:
+            return self._workflow_overrides[task_id]
+        return self.telemetry.get_task(task_id).root_task_id
 
     def report_feedback(self, arguments: FeedbackArguments) -> dict[str, Any]:
         if arguments["dimension"] == "verifier_verdict":
@@ -126,7 +276,29 @@ class Service:
             raise BackendError("unknown_task") from None
         except (ValueError, TypeError):
             raise BackendError("feedback_rejected") from None
+        self._auto_evaluate(record.root_task_id)
         return {"ok": True, "authority": "caller_reported", "feedback": record.to_dict()}
+
+    def review_task(self, arguments: ReviewArguments) -> dict[str, Any]:
+        if not isinstance(arguments, Mapping) or "task_id" not in arguments:
+            raise BackendError("invalid_arguments")
+        args: Mapping[str, Any] = arguments
+        if set(args) - {"task_id", *_REVIEW_DIMENSIONS} or not any(
+            dimension in args for dimension in _REVIEW_DIMENSIONS
+        ):
+            raise BackendError("invalid_arguments")
+        try:
+            observations = [
+                Feedback(dimension, args[dimension]) for dimension in _REVIEW_DIMENSIONS if dimension in args
+            ]
+            records = self.telemetry.attach_feedback_batch(args["task_id"], observations, owner_id=self._owner_id)
+        except KeyError:
+            raise BackendError("unknown_task") from None
+        except (ValueError, TypeError):
+            raise BackendError("feedback_rejected") from None
+        if records:
+            self._auto_evaluate(records[0].root_task_id)
+        return {"ok": True, "authority": "caller_reported", "recorded": [record.to_dict() for record in records]}
 
     def report_issue(self, arguments: IssueArguments) -> dict[str, Any]:
         try:
@@ -211,11 +383,40 @@ class Service:
             )
         return {"models": models}
 
+    def precheck_verification(self, args: dict[str, Any]) -> None:
+        """Reject an invalid verify request at submission, before a job is queued or a worker starts."""
+        if args.get("verify") is None:
+            return
+        agent = self.config.agents.get(str(args.get("agent")))
+        if agent is None or not agent.enabled:
+            raise BackendError("agent_unavailable")
+        workspace = cli.validate_workspace(str(args.get("workspace")), tuple(Path(p) for p in self.config.workspaces))
+        validate_verification(args["verify"], self.config, workspace, agent)
+
+    def precheck_paths(self, args: dict[str, Any]) -> None:
+        """Reject invalid declared paths at submission, before a job is queued."""
+        if args.get("paths") is None:
+            return
+        workspace = cli.validate_workspace(str(args.get("workspace")), tuple(Path(p) for p in self.config.workspaces))
+        resolve_declared_paths(args["paths"], workspace, bool(args.get("write", False)))
+
+    def verification_rules(self) -> dict[str, Any]:
+        """What callers may pass per configured check; argv and paths stay private."""
+        return {
+            key: {"allow_args": command.allow_args, "allowed_flags": list(command.allowed_flags)}
+            for key, command in sorted(self.config.verification_commands.items())
+        }
+
     def list_agents(self) -> dict[str, Any]:
         from .acp_runtime import discover_local_acp
 
+        # Uninstalled ACP registry agents are counted rather than listed.
+        registry = discover_local_acp()
+        installed = [entry for entry in registry if entry.get("executable_found")]
+        observed = self.agent_observations.get() if self.config.agents else {}
         return {
-            "acp_registry": discover_local_acp(),
+            "acp_registry": installed,
+            "acp_registry_not_installed": len(registry) - len(installed),
             "agents": [
                 {
                     "id": key,
@@ -223,7 +424,9 @@ class Service:
                     "locality": agent.locality,
                     "enabled": agent.enabled,
                     "models": agent.models,
-                    "capabilities": describe_capabilities([Layer("agent", agent.capabilities)]),
+                    "hint": agent.hint,
+                    "observed": observed[key].copy() if key in observed else None,
+                    **_known_capabilities(describe_capabilities([Layer("agent", agent.capabilities)])),
                     "executable_found": shutil.which(str(agent.executable or agent.backend), path=cli.SAFE_PATH)
                     is not None,
                 }
@@ -283,26 +486,34 @@ class Service:
 
     @contextmanager
     def _slot(
-        self, limits: dict[str | tuple[str, str], int], workspace: Path | None = None, write: bool = False
+        self,
+        limits: dict[str | tuple[str, str], int],
+        workspace: Path | None = None,
+        write: bool = False,
+        paths: tuple[Path, ...] | None = None,
     ) -> Iterator[None]:
         # No await between checking a lease and taking it on this event loop.
         limits = {"total": self.config.max_parallel, **limits}
         if any(self._active[key] >= limit for key, limit in limits.items()):
             raise BackendError("busy")
-        if workspace is not None and any(
-            (write or other_write) and (workspace.is_relative_to(path) or path.is_relative_to(workspace))
-            for path, other_write in self._workspaces
+        scope = (paths or (workspace,)) if workspace is not None else ()
+        if any(
+            (write or other_write) and (mine.is_relative_to(other) or other.is_relative_to(mine))
+            for other_scope, other_write in self._workspaces
+            for other in other_scope
+            for mine in scope
         ):
             raise BackendError("workspace_busy")
         self._active.update(limits.keys())
-        if workspace is not None:
-            self._workspaces.append((workspace, write))
+        entry = (scope, write)
+        if scope:
+            self._workspaces.append(entry)
         try:
             yield
         finally:
             self._active.subtract(limits.keys())
-            if workspace is not None:
-                self._workspaces.remove((workspace, write))
+            if scope:
+                self._workspaces.remove(entry)
 
     @asynccontextmanager
     async def _admit(
@@ -312,10 +523,11 @@ class Service:
         write: bool = False,
         *,
         provider: str,
+        paths: tuple[Path, ...] | None = None,
     ) -> AsyncIterator[None]:
         shared, scheduler = self.config.shared_scheduling, self._scheduler
         if shared is None or scheduler is None:
-            with self._slot(limits, workspace, write), watch_workers():
+            with self._slot(limits, workspace, write, paths), watch_workers():
                 yield
             return
         resources = {":".join(key) if isinstance(key, tuple) else key: limit for key, limit in limits.items()}
@@ -335,7 +547,11 @@ class Service:
         started = time.monotonic()
         try:
             grant = await scheduler.acquire(
-                resources, workspace=workspace, write=write, queue_timeout_seconds=self.config.job_queue_timeout_seconds
+                resources,
+                workspace=workspace,
+                write=write,
+                paths=paths,
+                queue_timeout_seconds=self.config.job_queue_timeout_seconds,
             )
         finally:
             observations = _queue_observations.get()
@@ -384,13 +600,23 @@ class Service:
             model=model_key if model else None,
             model_version=model.version if model else None,
             owner_id=self._owner_id,
+            agent_id=agent_key if operation == "delegate" and agent and agent.enabled else None,
         )
+        handle_in = args.get("session_handle")
+        workflow_id = self._handle_workflow.get(handle_in, record.task_id) if isinstance(handle_in, str) else None
+        if workflow_id is not None and workflow_id != record.task_id:
+            self._workflow_overrides[record.task_id] = workflow_id
+            while len(self._workflow_overrides) > 4 * _SESSION_LIMIT:
+                self._workflow_overrides.popitem(last=False)
         metrics = None
         agent_version = None
         status = "failed"
         error = None
         error_class = None
         capability_match: dict[str, Any] = {}
+        changes_out: dict[str, Any] = {}
+        verification_out: dict[str, Any] = {}
+        verification_metrics: dict[str, Any] = {}
         session_handle = None
         try:
             if any(
@@ -398,7 +624,8 @@ class Service:
                 for key in ("FRONTIEREASE_DELEGATION_DEPTH", "INFERSPLICE_DELEGATION_DEPTH")
             ):
                 raise BackendError("recursive_delegation")
-            if args.pop("confidential", False):
+            confidential = bool(args.pop("confidential", False))
+            if confidential:
                 args["allow_external"] = False
             if operation == "ask":
                 if model is None or model.endpoint is None or model_key is None:
@@ -423,7 +650,17 @@ class Service:
                 metrics = TaskMetrics(**ask_result.get("metrics", {}))
                 output = ask_result["result"]
             else:
-                result, session_handle = await self._delegate(args, agent, model, capability_match)
+                with capture_tool_trace(record.task_id):
+                    result, session_handle = await self._delegate(
+                        args,
+                        agent,
+                        model,
+                        capability_match,
+                        changes_out=changes_out,
+                        verification_out=verification_out,
+                        verification_metrics=verification_metrics,
+                        confidential=confidential,
+                    )
                 output = result.text
                 agent_version = result.agent_version
                 metrics = TaskMetrics(**result.metrics)
@@ -467,6 +704,25 @@ class Service:
             observations = _queue_observations.get()
             if observations:
                 metrics = replace(metrics or TaskMetrics(), queue_ms=sum(observations))
+            if changes_out and changes_out.get("files") is not None:
+                files_changed = changes_out.get("total_files")
+                lines_added = changes_out.get("lines_added")
+                lines_removed = changes_out.get("lines_removed")
+                if files_changed is not None or lines_added is not None or lines_removed is not None:
+                    metrics = replace(
+                        metrics or TaskMetrics(),
+                        files_changed=files_changed,
+                        lines_added=lines_added,
+                        lines_removed=lines_removed,
+                    )
+            if verification_out:
+                metrics = replace(
+                    metrics or TaskMetrics(),
+                    verification_status=verification_out.get("status"),
+                    verification_command=verification_out.get("command"),
+                    verification_ms=verification_metrics.get("verification_ms"),
+                    repair_attempts=verification_metrics.get("repair_attempts"),
+                )
             final = self.telemetry.finish_task(
                 record.task_id,
                 status=status,
@@ -475,10 +731,20 @@ class Service:
                 agent_version=agent_version,
                 diagnostics=diagnostics,
             )
+            if status == "cancelled":  # the normal path below is skipped while cancellation propagates
+                self._auto_evaluate(final.root_task_id)
         if capability_match:
             response["capability_match"] = capability_match
+        if changes_out:
+            response["changes"] = changes_out
+        if verification_out:
+            response["verification"] = verification_out
         if session_handle is not None:
             response["session_handle"] = session_handle
+            self._handle_workflow[session_handle] = workflow_id or record.task_id
+            while len(self._handle_workflow) > _SESSION_LIMIT:
+                self._handle_workflow.popitem(last=False)
+        self._auto_evaluate(final.root_task_id)
         return {
             **response,
             "task_id": record.task_id,
@@ -494,6 +760,11 @@ class Service:
         agent: AgentConfig | None,
         model: ModelConfig | None,
         capability_match: dict[str, Any],
+        *,
+        changes_out: dict[str, Any] | None = None,
+        verification_out: dict[str, Any] | None = None,
+        verification_metrics: dict[str, Any] | None = None,
+        confidential: bool = False,
     ) -> tuple[cli.AgentResult, str | None]:
         if not agent or not agent.enabled:
             raise BackendError("agent_unavailable")
@@ -502,7 +773,7 @@ class Service:
         write = args.get("write", False)
         if write and not self.config.allow_write:
             raise BackendError("permission_denied")
-        allow_external = args.get("allow_external", False)
+        allow_external = args.get("allow_external", False) or (agent.external_approved and not confidential)
         if agent.locality != "local" and not allow_external:
             raise BackendError("external_denied")
         if args.get("model") is not None and (not model or args["model"] not in agent.models):
@@ -521,7 +792,21 @@ class Service:
             endpoint = resolve_endpoint(self.config, args["model"], allow_external=allow_external)
             timeout = min(timeout, endpoint.timeout_seconds)
         self._check_capabilities(args, "delegate", model, capability_match, agent)
-        async with self._admit(limits, workspace, write, provider=model.provider):
+        contract_enabled = (
+            self.config.worker_report_contract
+            if agent.worker_report_contract is None
+            else agent.worker_report_contract
+        )
+        prompt = _with_report_contract(args["prompt"], enabled=contract_enabled)
+        if len(prompt.encode("utf-8")) > cli.MAX_PROMPT_BYTES:
+            raise BackendError("prompt_too_large")
+        verify_req = (
+            validate_verification(args["verify"], self.config, workspace, agent)
+            if args.get("verify") is not None
+            else None
+        )
+        paths = resolve_declared_paths(args.get("paths"), workspace, write)
+        async with self._admit(limits, workspace, write, provider=model.provider, paths=paths):
             native = agent.backend == "opencode" and agent.opencode_session_continuation
             scope = self._session_scope(args, agent, model, endpoint)
             continuation = self._claim_session(args, agent, model, scope=scope)
@@ -536,45 +821,80 @@ class Service:
                 self._native_states[data_directory] = tracking
                 self._native_inflight.add(data_directory)
             started = time.perf_counter()
-            try:
+            before_snapshot = await _safe_snapshot(workspace) if write else None
+
+            async def _invoke_worker(worker_prompt: str, resume_id: str | None) -> cli.AgentResult:
                 if data_directory is not None:
                     run = cli.run_agent(
                         agent,
-                        args["prompt"],
+                        worker_prompt,
                         workspace,
                         write,
                         model,
                         timeout,
                         endpoint=endpoint,
-                        resume_session_id=resume_session_id,
+                        resume_session_id=resume_id,
                         opencode_data_directory=data_directory,
                     )
-                elif resume_session_id is None:
-                    run = cli.run_agent(agent, args["prompt"], workspace, write, model, timeout, endpoint=endpoint)
+                elif resume_id is None:
+                    run = cli.run_agent(agent, worker_prompt, workspace, write, model, timeout, endpoint=endpoint)
                 else:
                     run = cli.run_agent(
                         agent,
-                        args["prompt"],
+                        worker_prompt,
                         workspace,
                         write,
                         model,
                         timeout,
                         endpoint=endpoint,
-                        resume_session_id=resume_session_id,
+                        resume_session_id=resume_id,
                     )
                 if agent.backend == "acp":
-                    result = await run
+                    worker_result = await run
                 else:
                     async with asyncio.timeout(timeout):
-                        result = await run
+                        worker_result = await run
                 if data_directory is not None:
                     if self._native_states[data_directory].pending:
                         raise BackendError("cli_cleanup_timeout")
                     if self._closed:
                         raise BackendError("service_closed")
+                return worker_result
+
+            try:
+                result = await _invoke_worker(prompt, resume_session_id)
                 handle = self._remember_session(
                     result.session_id, args, agent, model, data_directory=data_directory, scope=scope
                 )
+                if verify_req is not None:
+                    ver = await run_verification(verify_req, workspace)
+                    total_verification_ms = float(ver["duration_ms"])
+                    repair_attempts_used = 0
+                    if ver["status"] == "failed" and verify_req.repair_attempts == 1 and result.session_id is not None:
+                        if handle is not None:
+                            self._sessions.pop(handle, None)
+                        repair_prompt = _with_report_contract(
+                            build_repair_prompt(verify_req.command_id, ver["output_tail"]),
+                            enabled=contract_enabled,
+                        )
+                        if len(repair_prompt.encode("utf-8")) > cli.MAX_PROMPT_BYTES:
+                            raise BackendError("prompt_too_large")
+                        repair_result = await _invoke_worker(repair_prompt, result.session_id)
+                        result = replace(
+                            repair_result,
+                            metrics=_merge_agent_metrics(result.metrics, repair_result.metrics),
+                        )
+                        handle = self._remember_session(
+                            result.session_id, args, agent, model, data_directory=data_directory, scope=scope
+                        )
+                        repair_attempts_used = 1
+                        ver = await run_verification(verify_req, workspace)
+                        total_verification_ms += float(ver["duration_ms"])
+                    if verification_out is not None:
+                        verification_out.update(ver)
+                    if verification_metrics is not None:
+                        verification_metrics["verification_ms"] = round(total_verification_ms, 3)
+                        verification_metrics["repair_attempts"] = repair_attempts_used
                 return result, handle
             except (TimeoutError, BackendError) as exc:
                 if isinstance(exc, BackendError) and exc.code not in {"timeout", "timed_out", "backend_timeout"}:
@@ -589,6 +909,20 @@ class Service:
                     ),
                 ) from None
             finally:
+                if before_snapshot is not None and changes_out is not None:
+                    after_snapshot = await _safe_snapshot(workspace)
+                    if after_snapshot is not None:
+                        change_set = diff_workspace_changes(before_snapshot, after_snapshot)
+                        outside: list[str] = []
+                        if paths is not None and change_set.files is not None:
+                            # Concurrent packages share the workspace: report only this package's paths
+                            # as its changes, and name the rest without attributing them.
+                            inside = tuple(item for item in change_set.files if _in_scope(workspace, item.path, paths))
+                            outside = sorted(item.path for item in change_set.files if item not in inside)
+                            change_set = replace(change_set, files=inside, total_files=len(inside))
+                        changes_out.update(change_set.to_dict())
+                        if outside:
+                            changes_out["outside_paths"] = outside[:MAX_DECLARED_PATHS]
                 if data_directory is not None:
                     self._native_inflight.discard(data_directory)
                     if not any(item.data_directory == data_directory for item in self._sessions.values()):

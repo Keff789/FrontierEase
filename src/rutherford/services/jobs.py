@@ -87,7 +87,6 @@ class JobRecord:
         """Whether the job has reached a terminal state (succeeded / failed / cancelled)."""
         return self.status in _TERMINAL
 
-
     @property
     def is_reclaimable(self) -> bool:
         """A terminal status can precede completion of worker cleanup."""

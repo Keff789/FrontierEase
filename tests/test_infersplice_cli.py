@@ -171,6 +171,10 @@ def test_opencode_policy_uses_one_provider_and_deny_by_default(tmp_path):
     assert config["permission"]["*"] == "deny"
     assert config["permission"]["edit"] == "deny"
     assert config["permission"]["bash"] == "deny"
+    # Search tools let workers find code without a shell; external paths and network stay denied.
+    assert {config["permission"][tool] for tool in ("grep", "glob", "list")} == {"allow"}
+    assert config["permission"]["external_directory"] == "deny"
+    assert "webfetch" not in config["permission"] and "websearch" not in config["permission"]
     assert config["enabled_providers"] == ["infersplice"]
     assert config["mcp"] == {}
     assert config["plugin"] == []
@@ -441,3 +445,12 @@ async def test_opencode_connection_refusal_stops_waiting_for_cli_retry(tmp_path,
                     await cli.run_agent(agent, "synthetic", tmp_path, False, model, 600, endpoint)
         assert stopped.is_set()
         assert (trace.http_attempts, trace.http_headers) == (1, 0)
+
+
+def test_opencode_config_sets_provider_timeout_in_milliseconds(tmp_path):
+    model = ModelConfig(name="synthetic", provider="local")
+    endpoint = ResolvedEndpoint("local", "http://127.0.0.1:19000/v1", None, "local", 600)
+    config = cli._opencode_config(model, endpoint, tmp_path, False)
+    timeout_ms = config["provider"]["infersplice"]["options"]["timeout"]
+    assert type(timeout_ms) is int
+    assert timeout_ms == 600_000

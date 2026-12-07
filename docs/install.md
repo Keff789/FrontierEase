@@ -124,6 +124,14 @@ tool_timeout_sec = 900
 
 Start a new Codex session, confirm the server with `/mcp`, then ask it to call `frontierease.health_check` once. The request to Codex uses its configured model and authentication. FrontierEase's health check inspects local configuration. CLI registration, configuration keys and `/mcp` are documented in the [official Codex MCP guide](https://developers.openai.com/codex/mcp/).
 
+To install or refresh the shared, provider-independent FrontierEase delegation instruction block in user instructions, use `scripts/setup_codex.py` for Codex (`$CODEX_HOME/AGENTS.md`, defaulting to `~/.codex/AGENTS.md`, without MCP registration or model requests) or `scripts/setup_claude.py` for Claude Code (see [Claude Code setup](claude.md)):
+
+```sh
+python3 scripts/setup_codex.py --instructions
+```
+
+Both scripts wrap the block in `<!-- frontierease-delegation-start -->` and `<!-- frontierease-delegation-end -->` markers so updates are idempotent, existing blocks are replaced in place, and `--remove` restores unrelated text byte-for-byte. These prompt instructions guide the primary agent toward delegation-first coordination, but they do not deterministically enforce delegation; normal editing tools remain available.
+
 Before enabling a coding agent, install Bubblewrap using your Linux distribution's package manager and verify that the host permits its namespace isolation. Keep `allow_write: false` for the first task. Add explicit canonical workspace directories and enable only the selected, reviewed runtime. An installed agent appears in discovery before it is authorized to run.
 
 Use the [sample configuration](../examples/frontierease.yaml) to add a model route. Local API routes require a loopback address. External routes require verified HTTPS and explicit caller consent. Store credential environment-variable references in private configuration and supply the values through the MCP server's environment. Authenticated ACP agents require a dedicated client profile, a pinned executable and a reviewed service-host allowlist. Follow the [ACP integration and job semantics](rutherford.md) for official sign-in, capabilities, write permission and continuation.

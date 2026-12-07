@@ -6,7 +6,7 @@ FrontierEase should expose problems that would otherwise be hidden when one codi
 
 ## Signals and visibility
 
-Correlate MCP request, task, attempt and observable child operations using trace/task/parent IDs. Record tool, caller (when known), selected model/provider/runtime and versions, task category, timestamps, monotonic durations, queue time, API/CLI latency, first-token latency, generation rate, token usage categories, observed tool calls, retries, fallback, exit status, timeout and policy denial where available. Mark each measurement as observed, estimated or unavailable; identify its source. External CLIs may not expose inner calls or caller token use. Avoid double counting parent aggregates and child usage. Do not report unobserved internals as facts. MCP stdio must remain protocol-only on stdout.
+Correlate MCP request, task, attempt and observable child operations using trace/task/parent IDs. Record tool, caller (when known), selected model/provider/runtime and versions, task category, timestamps, monotonic durations, queue time, API/CLI latency, first-token latency, generation rate, token usage categories, observed tool calls, server-measured workspace change counters (`files_changed`, `lines_added`, `lines_removed` on write delegations), server-side verification counters (`verification_status`, `verification_command`, `verification_ms`, `repair_attempts`, never `output_tail`), retries, fallback, exit status, timeout and policy denial where available. Mark each measurement as observed, estimated or unavailable; identify its source. External CLIs may not expose inner calls or caller token use. Avoid double counting parent aggregates and child usage. Do not report unobserved internals as facts. MCP stdio must remain protocol-only on stdout.
 
 Distinguish these independent outcomes:
 
@@ -31,6 +31,7 @@ Proposed tools (names and schemas subject to implementation review):
 | Tool | Purpose |
 | --- | --- |
 | report_feedback | Attach structured acceptance, rework and verification evidence to an existing task |
+| review_task | Record structured initial/final quality, completeness, independent tests, corrective actor and rework in one atomic call |
 | report_issue | Report a bounded, sanitized problem and possible improvement |
 | get_task_trace | Retrieve authorized, redacted task/attempt history |
 | get_diagnostics | Group recurring failure signatures and capability gaps |
@@ -39,6 +40,8 @@ Proposed tools (names and schemas subject to implementation review):
 The MCP service binds newly created tasks to a random internal owner for that service instance. Feedback and issue writes require that owner in the journal transaction. Ownership values never come from MCP arguments and are omitted from task results and exports. A new service instance cannot report against another instance's task or claim historical ownerless tasks. The trusted local operator API retains access to historical records. The additive ownership table preserves older journal readers. Older executables retain their previous write behavior, so shared metadata isolation requires updated writers. This is logical caller isolation for one local user.
 
 Prioritize report_feedback and report_issue plus automatic failure capture; add query tools as required. Task results should expose an ID for correlation. Validate task existence, authorized access and schema; define how duplicate submissions and corrections are handled. Distinguish reporter assertions from server-observed facts. Record test evidence as independently verified only when a trusted verifier actually ran. Do not make subjective scores mandatory. Keep simple consultations lightweight; capture missing feedback explicitly for delegated work.
+
+Worker discovery joins local telemetry with the evaluation records in the neighboring `usage.sqlite3` and caches the result for 60 seconds per server. New delegation records include the configured agent ID. Historical records without that ID remain readable and are excluded from agent summaries. A missing or unreadable database leaves observations unavailable. Discovery reads counts, outcomes and measurements without recording prompt, file or output contents.
 
 Example proposed feedback payload (synthetic):
 
@@ -60,6 +63,8 @@ Separate observed symptoms from suspected causes and confidence. Cover connectiv
 
 A local CLI report should show task counts, technical success, evaluation and verification coverage, acceptance, rework, fallback, latency and available usage; highlight recurring issues and actionable hypotheses. Filter by time, backend, category and status. Expose the same aggregate data to the future management console. See [evaluation](evaluation.md) for metric definitions.
 
+Run `python -m frontierease.telemetry diagnostics --task-id TASK_ID` to see the last 32 observed tool events per native CLI attempt in `observed_cli[].recent_tools`, including attempts interrupted by timeout or cancellation. Each entry contains a validated tool identifier, status and error category. A successful retry can mark an earlier read-before-write error as `recovered`. Older attempts without a tool history report `null`.
+
 ## Improvement loop
 
 1. Delegate a bounded task using FrontierEase.
@@ -74,3 +79,5 @@ Use this loop during development of FrontierEase itself. No automatic code rewri
 ## Privacy and retention
 
 Local-only storage by default; no external telemetry sink without explicit configuration. Do not capture raw prompts, responses, reasoning text, source code, environment variables, credentials or private endpoint details by default. Treat stderr, error strings and free-text feedback as untrusted and potentially sensitive. Bound and redact fields before persistence and export; use file permissions, configurable retention and deletion. Keep raw diagnostic artifacts out of public Git and CI. See [security policy](../SECURITY.md).
+
+For private debugging, set `FRONTIEREASE_DEBUG_TRACE_DIR` in the server environment to a local directory outside the workspace and Git. FrontierEase creates the directory with mode `0700` if its parent exists. If it already exists, it must have that mode and belong to the server user. Each delegation gets a task-ID JSONL file with mode `0600`. Native CLI tool events are flushed as they arrive. Entries include the tool, status, up to 600 characters of error text, input key names and a reported file path when available. Error text and paths can contain sensitive workspace contents. Keep these files private and remove them when no longer needed. SQLite telemetry and evaluation receive no trace contents.

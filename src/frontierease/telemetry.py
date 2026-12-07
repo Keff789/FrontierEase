@@ -13,7 +13,7 @@ import sys
 import tempfile
 import uuid
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timezone
@@ -36,6 +36,7 @@ from .feedback import (
 )
 
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "timed_out", "cancelled"})
+_VERIFICATION_STATUSES = frozenset({"passed", "failed", "timed_out", "error"})
 _METADATA_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+\-]*")
 _ERROR_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _COUNTER_FIELDS = frozenset(
@@ -54,8 +55,45 @@ _COUNTER_FIELDS = frozenset(
         "human_interventions",
         "safety_violations",
         "permission_violations",
+        "files_changed",
+        "lines_added",
+        "lines_removed",
+        "repair_attempts",
     }
 )
+_TASK_FEEDBACK_TABLE_SQL = """CREATE TABLE task_feedback (
+    task_id TEXT NOT NULL REFERENCES tasks(task_id),
+    dimension TEXT NOT NULL,
+    count_value INTEGER,
+    enum_value TEXT,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY(task_id, dimension),
+    CHECK (
+        (dimension IN ('retries','rework') AND typeof(count_value)='integer'
+            AND count_value >= 0 AND enum_value IS NULL)
+        OR (count_value IS NULL AND enum_value IS NOT NULL AND (
+            (dimension='caller_evaluation' AND enum_value IN (
+                'accepted','partially_accepted','rejected','not_evaluated'))
+            OR (dimension='verifier_verdict' AND enum_value IN ('passed','failed','inconclusive','not_run'))
+            OR (dimension='failure_category' AND enum_value IN (
+                'none','timeout','cancelled','permission_denied','backend_unavailable',
+                'api_incompatibility','invalid_response','execution_failure','incorrect_result','unknown'))
+            OR (dimension='api_compatibility' AND enum_value IN ('compatible','incompatible','not_checked'))
+            OR (dimension='improvement_area' AND enum_value IN (
+                'reasoning','instruction_following','tool_use','implementation','verification',
+                'api_compatibility','reliability','performance','resource_efficiency',
+                'permissions','configuration'))
+            OR (dimension='requirement_completeness' AND enum_value IN (
+                'complete','partial','incomplete','not_checked'))
+            OR (dimension='independent_tests' AND enum_value IN (
+                'passed','failed','not_run','inconclusive'))
+            OR (dimension='corrective_actor' AND enum_value IN (
+                'none','original_worker','other_worker','primary_agent','human'))
+            OR (dimension='final_quality' AND enum_value IN (
+                'accepted','partially_accepted','rejected','not_evaluated'))
+        ))
+    )
+)"""
 
 
 def default_database_path() -> Path:
@@ -108,6 +146,13 @@ class TaskMetricsValues(TypedDict, total=False):
     human_interventions: int
     safety_violations: int
     permission_violations: int
+    files_changed: int
+    lines_added: int
+    lines_removed: int
+    verification_status: str
+    verification_command: str
+    verification_ms: float
+    repair_attempts: int
 
 
 @dataclass(frozen=True)
@@ -137,11 +182,26 @@ class TaskMetrics:
     human_interventions: int | None = None
     safety_violations: int | None = None
     permission_violations: int | None = None
+    files_changed: int | None = None
+    lines_added: int | None = None
+    lines_removed: int | None = None
+    verification_status: str | None = None
+    verification_command: str | None = None
+    verification_ms: float | None = None
+    repair_attempts: int | None = None
 
     def __post_init__(self) -> None:
         for field in fields(self):
             value = getattr(self, field.name)
             if value is None:
+                continue
+            if field.name == "verification_status":
+                if not isinstance(value, str) or value not in _VERIFICATION_STATUSES:
+                    raise ValueError("verification_status must be passed, failed, timed_out, error, or None")
+                continue
+            if field.name == "verification_command":
+                if not isinstance(value, str) or not 1 <= len(value) <= 256 or not _METADATA_PATTERN.fullmatch(value):
+                    raise ValueError("verification_command must be a bounded metadata identifier or None")
                 continue
             if field.name in _COUNTER_FIELDS:
                 valid = type(value) is int and 0 <= value <= 2**63 - 1
@@ -195,12 +255,12 @@ class TelemetryStore:
         self.path.touch(mode=0o600, exist_ok=True)
         with self._connection() as connection:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5):
+            if version not in (0, 1, 2, 3, 4, 5, 6):
                 raise ValueError("Unsupported telemetry database schema")
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("BEGIN IMMEDIATE")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5):
+            if version not in (0, 1, 2, 3, 4, 5, 6):
                 raise ValueError("Unsupported telemetry database schema")
             connection.execute("""CREATE TABLE IF NOT EXISTS tasks (
                     task_id TEXT PRIMARY KEY,
@@ -223,31 +283,7 @@ class TelemetryStore:
             if version < 3:
                 if version == 2:
                     connection.execute("ALTER TABLE task_feedback RENAME TO task_feedback_v2")
-                connection.execute("""CREATE TABLE task_feedback (
-                    task_id TEXT NOT NULL REFERENCES tasks(task_id),
-                    dimension TEXT NOT NULL,
-                    count_value INTEGER,
-                    enum_value TEXT,
-                    recorded_at TEXT NOT NULL,
-                    PRIMARY KEY(task_id, dimension),
-                    CHECK (
-                        (dimension IN ('retries','rework') AND typeof(count_value)='integer'
-                            AND count_value >= 0 AND enum_value IS NULL)
-                        OR (count_value IS NULL AND enum_value IS NOT NULL AND (
-                            (dimension='caller_evaluation' AND enum_value IN (
-                                'accepted','partially_accepted','rejected','not_evaluated'))
-                            OR (dimension='verifier_verdict' AND enum_value IN ('passed','failed','inconclusive','not_run'))
-                            OR (dimension='failure_category' AND enum_value IN (
-                                'none','timeout','cancelled','permission_denied','backend_unavailable',
-                                'api_incompatibility','invalid_response','execution_failure','incorrect_result','unknown'))
-                            OR (dimension='api_compatibility' AND enum_value IN ('compatible','incompatible','not_checked'))
-                            OR (dimension='improvement_area' AND enum_value IN (
-                                'reasoning','instruction_following','tool_use','implementation','verification',
-                                'api_compatibility','reliability','performance','resource_efficiency',
-                                'permissions','configuration'))
-                        ))
-                    )
-                )""")
+                connection.execute(_TASK_FEEDBACK_TABLE_SQL)
                 if version == 2:
                     connection.execute(
                         "INSERT INTO task_feedback (task_id,dimension,count_value,enum_value,recorded_at) "
@@ -282,11 +318,25 @@ class TelemetryStore:
                     PRIMARY KEY(task_id,category,basis,component)
                 )""")
                 connection.execute("PRAGMA user_version=5")
+            if 3 <= version < 6:
+                connection.execute("ALTER TABLE task_feedback RENAME TO task_feedback_v5")
+                connection.execute(_TASK_FEEDBACK_TABLE_SQL)
+                connection.execute(
+                    "INSERT INTO task_feedback (task_id,dimension,count_value,enum_value,recorded_at) "
+                    "SELECT task_id,dimension,count_value,enum_value,recorded_at FROM task_feedback_v5"
+                )
+                connection.execute("DROP TABLE task_feedback_v5")
+            if version < 6:
+                connection.execute("PRAGMA user_version=6")
             # Additive ownership metadata keeps historical schema-5 readers compatible.
             # Missing mappings remain operator-owned and cannot be claimed by an MCP service.
             connection.execute("""CREATE TABLE IF NOT EXISTS task_owners (
                     task_id TEXT PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,
                     owner_id TEXT NOT NULL CHECK(length(owner_id)=64 AND owner_id NOT GLOB '*[^0-9a-f]*')
+                )""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS task_agents (
+                    task_id TEXT PRIMARY KEY REFERENCES tasks(task_id) ON DELETE CASCADE,
+                    agent_id TEXT NOT NULL
                 )""")
 
     @contextmanager
@@ -316,10 +366,12 @@ class TelemetryStore:
         parent_task_id: str | None = None,
         usage_scope: str = "direct",
         owner_id: str | None = None,
+        agent_id: str | None = None,
     ) -> TaskRecord:
         """Start a task and optionally bind it to a trusted caller in the same transaction."""
         _validate_owner_id(owner_id)
         _validate_metadata(backend, "backend", optional=False)
+        _validate_metadata(agent_id, "agent_id")
         for name, value in (("model", model), ("model_version", model_version), ("agent_version", agent_version)):
             _validate_metadata(value, name)
         if usage_scope not in {"direct", "aggregate"}:
@@ -361,6 +413,8 @@ class TelemetryStore:
             connection.execute(query, tuple(values.values()))
             if owner_id is not None:
                 connection.execute("INSERT INTO task_owners(task_id,owner_id) VALUES (?,?)", (task_id, owner_id))
+            if agent_id is not None:
+                connection.execute("INSERT INTO task_agents(task_id,agent_id) VALUES (?,?)", (task_id, agent_id))
             return record
 
     def finish_task(
@@ -566,9 +620,13 @@ class TelemetryStore:
             omitted += row["cli_omitted"]
             events = [CLIObservation(**event) for event in json.loads(row["cli_events"])]
             observations += len(events)
-            symptoms = [event for event in events if event.stop_reason != "completed"]
-            affected += bool(symptoms)
-            recovered += bool(symptoms) and row["status"] == "completed"
+            has_symptoms = any(
+                event.stop_reason != "completed"
+                or any(status == "recovered" for _, status, _ in event.recent_tools or ())
+                for event in events
+            )
+            affected += has_symptoms
+            recovered += has_symptoms and row["status"] == "completed"
             for event in events:
                 signatures[(event.backend, event.stage, event.stop_reason, event.agent_state)] += 1
                 if task_id is not None:
@@ -705,13 +763,23 @@ class TelemetryStore:
 
     def attach_feedback(self, task_id: str, feedback: Feedback, *, owner_id: str | None = None) -> FeedbackRecord:
         """Attach one observation; a supplied trusted owner must own the task."""
+        return self.attach_feedback_batch(task_id, (feedback,), owner_id=owner_id)[0]
+
+    def attach_feedback_batch(
+        self, task_id: str, observations: Sequence[Feedback], *, owner_id: str | None = None
+    ) -> list[FeedbackRecord]:
+        """Attach one or more observations atomically; a supplied trusted owner must own the task."""
         _validate_owner_id(owner_id)
         if not isinstance(task_id, str) or re.fullmatch(r"[0-9a-f]{32}", task_id) is None:
             raise ValueError("Invalid task identity")
-        if not isinstance(feedback, Feedback):
-            raise TypeError("feedback must be Feedback")
-        # Revalidate at the persistence boundary, even if a caller bypassed the frozen dataclass.
-        feedback = Feedback(feedback.dimension, feedback.value)
+        if not observations:
+            raise ValueError("At least one feedback observation is required")
+        validated: list[Feedback] = []
+        for feedback in observations:
+            if not isinstance(feedback, Feedback):
+                raise TypeError("feedback must be Feedback")
+            # Revalidate at the persistence boundary, even if a caller bypassed the frozen dataclass.
+            validated.append(Feedback(feedback.dimension, feedback.value))
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             task = connection.execute(
@@ -723,28 +791,35 @@ class TelemetryStore:
                 raise KeyError("Task does not exist")
             if task["status"] not in _TERMINAL_STATUSES:
                 raise ValueError("Feedback requires a finished task")
-            existing = connection.execute(
-                "SELECT f.*, t.root_task_id FROM task_feedback f JOIN tasks t ON t.task_id=f.task_id "
-                "WHERE f.task_id=? AND f.dimension=?",
-                (task_id, feedback.dimension),
-            ).fetchone()
-            if existing is not None:
-                record = self._feedback_record(existing)
-                if record.value != feedback.value:
-                    raise ValueError("Feedback already recorded for this task and dimension")
-                return record
-            recorded_at = datetime.now(timezone.utc).isoformat()
-            connection.execute(
-                "INSERT INTO task_feedback (task_id,dimension,count_value,enum_value,recorded_at) VALUES (?,?,?,?,?)",
-                (
-                    task_id,
-                    feedback.dimension,
-                    feedback.value if type(feedback.value) is int else None,
-                    feedback.value if type(feedback.value) is str else None,
-                    recorded_at,
-                ),
-            )
-            return FeedbackRecord(task_id, task["root_task_id"], feedback.dimension, feedback.value, recorded_at)
+            records: list[FeedbackRecord] = []
+            for feedback in validated:
+                existing = connection.execute(
+                    "SELECT f.*, t.root_task_id FROM task_feedback f JOIN tasks t ON t.task_id=f.task_id "
+                    "WHERE f.task_id=? AND f.dimension=?",
+                    (task_id, feedback.dimension),
+                ).fetchone()
+                if existing is not None:
+                    record = self._feedback_record(existing)
+                    if record.value != feedback.value:
+                        raise ValueError("Feedback already recorded for this task and dimension")
+                    records.append(record)
+                else:
+                    recorded_at = datetime.now(timezone.utc).isoformat()
+                    connection.execute(
+                        "INSERT INTO task_feedback (task_id,dimension,count_value,enum_value,recorded_at) "
+                        "VALUES (?,?,?,?,?)",
+                        (
+                            task_id,
+                            feedback.dimension,
+                            feedback.value if type(feedback.value) is int else None,
+                            feedback.value if type(feedback.value) is str else None,
+                            recorded_at,
+                        ),
+                    )
+                    records.append(
+                        FeedbackRecord(task_id, task["root_task_id"], feedback.dimension, feedback.value, recorded_at)
+                    )
+            return records
 
     def _read_feedback(self, connection: sqlite3.Connection, root_task_id: str | None) -> list[FeedbackRecord]:
         rows = connection.execute(

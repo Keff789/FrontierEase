@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 @dataclass(frozen=True)
@@ -13,6 +13,37 @@ class Task:
     category: str
     prompt: str
     files: dict[str, str]
+
+
+# Observable complexity properties: files to change or create, independently parallelizable work packages,
+# cross-file dependencies and the count of separately checked requirements. Generated line count plays no part.
+PROPERTIES = {
+    "bugfix-spans": {"files": 1, "packages": 1, "cross_deps": 0, "requirements": 5},
+    "unit-shipping": {"files": 1, "packages": 1, "cross_deps": 1, "requirements": 4},
+    "feature-chunks": {"files": 1, "packages": 1, "cross_deps": 0, "requirements": 5},
+    "refactor-billing": {"files": 1, "packages": 1, "cross_deps": 1, "requirements": 4},
+    "api-pagination": {"files": 1, "packages": 1, "cross_deps": 1, "requirements": 6},
+    "analysis-flow": {"files": 1, "packages": 1, "cross_deps": 3, "requirements": 4},
+    "parallel-modules": {"files": 2, "packages": 2, "cross_deps": 0, "requirements": 7},
+    "parallel-suite": {"files": 4, "packages": 4, "cross_deps": 0, "requirements": 16},
+}
+
+
+def classify_complexity(files: int, packages: int, cross_deps: int, requirements: int) -> str:
+    """XS isolated correction; S one module; M several related modules; L independent packages; XL refactoring."""
+    if files >= 6 and cross_deps >= 4:
+        return "XL"
+    if packages >= 4:
+        return "L"
+    if files >= 2 or cross_deps >= 3 or requirements >= 6:
+        return "M"
+    if requirements <= 3 and files == 1 and cross_deps == 0:
+        return "XS"
+    return "S"
+
+
+def complexity_of(task_id: str) -> str:
+    return classify_complexity(**PROPERTIES[task_id])
 
 
 TASKS = (
@@ -74,6 +105,17 @@ TASKS = (
         {
             "numbers.py": "def median(values):\n    raise NotImplementedError\n",
             "words.py": "def word_counts(text):\n    raise NotImplementedError\n",
+        },
+    ),
+    Task(
+        "parallel-suite",
+        "parallel-subtasks",
+        "Implement four independent modules. slug.py: slugify(text) lowercases, replaces every run of non-alphanumeric ASCII characters with one hyphen and strips leading and trailing hyphens (empty result allowed). ring.py: class RingBuffer(capacity) with append(item), items() oldest to newest, and len(); capacity must be a positive int, otherwise ValueError; once full, append drops the oldest item. roman.py: to_roman(n) for 1..3999 using subtractive notation and from_roman(s) as its inverse; out-of-range numbers and invalid or non-canonical numerals raise ValueError. matrix.py: transpose(m) and matmul(a, b) on lists of lists of numbers; ragged input or incompatible shapes raise ValueError; inputs must not be modified.",
+        {
+            "slug.py": "def slugify(text):\n    raise NotImplementedError\n",
+            "ring.py": "class RingBuffer:\n    pass\n",
+            "roman.py": "def to_roman(n):\n    raise NotImplementedError\n\n\ndef from_roman(s):\n    raise NotImplementedError\n",
+            "matrix.py": "def transpose(m):\n    raise NotImplementedError\n\n\ndef matmul(a, b):\n    raise NotImplementedError\n",
         },
     ),
 )

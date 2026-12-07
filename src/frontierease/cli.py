@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from .cli_diagnostics import CLIStreamCapture, observe_cli
+from .cli_diagnostics import CLIStreamCapture, observe_cli, tool_error_category
 from .cli_text import final_text
 from .errors import BackendError, CLIFailureSource
 from .relay import endpoint_relay as _endpoint_relay
@@ -325,6 +325,12 @@ def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: 
         "*": "deny",
         "read": {"*": "deny", str(workspace): "allow", str(workspace) + "/*": "allow"},
         "edit": edit_permission,
+        # Read-only search and planning tools; paths outside the workspace stay denied below and unmounted.
+        "grep": "allow",
+        "glob": "allow",
+        "list": "allow",
+        "todowrite": "allow",
+        "todoread": "allow",
         "external_directory": "deny",
         "bash": "deny",
         "task": "deny",
@@ -334,6 +340,7 @@ def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: 
     options: dict[str, Any] = {
         "baseURL": f"http://127.0.0.1:{RELAY_PORT}" + endpoint_url.path,
         "headers": {"Host": endpoint_url.netloc},
+        "timeout": max(1, round(endpoint.timeout_seconds * 1000)),
     }
     if endpoint.api_key:
         # A reference to a single selected credential, never an inline secret.
@@ -342,11 +349,16 @@ def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: 
     if model.context_window is not None or "max_output_tokens" in model.model_fields_set:
         # OpenCode requires both fields and uses zero for an unknown context size.
         definition["limit"] = {"context": model.context_window or 0, "output": model.max_output_tokens}
+    model_options: dict[str, Any] = {}
     if model.thinking is not None:
-        definition["options"] = {"thinking": {"type": model.thinking}}
+        model_options["thinking"] = {"type": model.thinking}
         if model.thinking == "enabled":
             definition["reasoning"] = True
             definition["interleaved"] = {"field": "reasoning_content"}
+    if model.reasoning_effort is not None:
+        model_options["reasoningEffort"] = model.reasoning_effort
+    if model_options:
+        definition["options"] = model_options
     return {
         "$schema": "https://opencode.ai/config.json",
         "enabled_providers": ["infersplice"],
@@ -370,7 +382,9 @@ def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: 
     }
 
 
-def _bwrap_command(executable: str, workspace: Path, runtime: Path, write: bool) -> list[str]:
+def _bwrap_command(
+    executable: str, workspace: Path, runtime: Path, write: bool, read_only: tuple[Path, ...] = ()
+) -> list[str]:
     bwrap = shutil.which("bwrap", path=SAFE_PATH)
     if sys.platform != "linux" or not bwrap:
         raise BackendError("sandbox_unavailable")
@@ -401,6 +415,8 @@ def _bwrap_command(executable: str, workspace: Path, runtime: Path, write: bool)
     executable_path = Path(executable)
     if not executable_path.is_relative_to(Path("/usr")) and executable_path.parent not in (Path("/bin"), Path("/sbin")):
         argv += ["--ro-bind", executable, executable]
+    for path in read_only:
+        argv += ["--ro-bind", str(path), str(path)]
     argv += ["--bind", str(runtime), str(runtime)]
     argv += ["--bind" if write else "--ro-bind", str(workspace), str(workspace)]
     if (workspace / ".git").exists():
@@ -725,11 +741,29 @@ def _observed_cli_metrics(events: list[dict[str, Any]], backend: str, malformed:
     return _normalize_metrics(metadata, backend)
 
 
+_MUTATING_TOOLS = frozenset({"edit", "write", "patch", "multiedit", "apply_patch", "bash"})
+
+
+def _tool_target(raw_input: object) -> object:
+    if not isinstance(raw_input, dict):
+        return None
+    return next(
+        (raw_input[key] for key in ("filePath", "file_path", "path") if isinstance(raw_input.get(key), str)), None
+    )
+
+
 def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: bool = False) -> AgentResult:
     """Classify native failures while retaining safe observed usage, never text."""
     events: list[dict[str, Any]] = []
     malformed = False
-    source: CLIFailureSource | None = None
+    tool_error = False
+    error_event = False
+    length_seen = False
+    # Unrecovered failures of mutating tools, keyed by tool and target file. A later successful call of the same
+    # tool on the same file (for example after OpenCode's read-before-write guard or an edit mismatch) recovers it.
+    # Failed read-only calls (read, grep, glob, list, unavailable tools) never change the workspace, so they do
+    # not fail a run that ends cleanly.
+    unrecovered: set[tuple[str, object]] = set()
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
@@ -740,13 +774,33 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             malformed = True
             continue
         events.append(event)
-        if event.get("type") in ("error", "turn.failed") and source != "tool_event":
-            source = "error_event"
-        if event.get("type") == "tool_use":
+        kind = event.get("type")
+        if kind in ("error", "turn.failed"):
+            error_event = True
+        if kind == "tool_use":
             part = event.get("part")
             state = part.get("state") if isinstance(part, dict) else None
+            tool = part.get("tool") if isinstance(part, dict) else None
+            raw_input = state.get("input") if isinstance(state, dict) else None
+            target = _tool_target(raw_input)
             if isinstance(state, dict) and state.get("status") == "error":
-                source = "tool_event"
+                tool_error = True
+                error_text = state.get("error")
+                # A shell call refused by the permission policy never ran and changed nothing; claimed test runs are
+                # covered by the report contract and server-side verification. Refused edits and writes stay fatal:
+                # a worker could claim a change that never happened.
+                refused_shell = (
+                    tool == "bash" and isinstance(error_text, str) and tool_error_category(error_text) == "permission"
+                )
+                if not refused_shell and (not isinstance(tool, str) or tool in _MUTATING_TOOLS):
+                    unrecovered.add((str(tool), target))
+            elif isinstance(state, dict) and state.get("status") == "completed" and isinstance(tool, str):
+                unrecovered.discard((tool, target))
+        if kind == "step_finish":
+            part = event.get("part")
+            if isinstance(part, dict) and part.get("reason") == "length":
+                length_seen = True
+    source: CLIFailureSource | None = "tool_event" if tool_error else "error_event" if error_event else None
     metrics = _observed_cli_metrics(events, backend, malformed)
     version = SUPPORTED_CODEX_VERSION if backend == "codex" else SUPPORTED_OPENCODE_VERSION
 
@@ -755,26 +809,26 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             error_code, metrics=TaskMetrics(**metrics), failure_source=classification, agent_version=version
         )
 
-    if source is not None or code:
-        raise failure("cli_failed", source or "exit_status")
     try:
         answer = final_text(events, backend)
     except ValueError:
-        raise failure("cli_protocol_error", "protocol") from None
+        answer = ""
+    finished = [event for event in events if event.get("type") == "step_finish"]
+    final_part = finished[-1].get("part") if finished else None
+    final_reason = final_part.get("reason") if isinstance(final_part, dict) else None
+    clean_final = code == 0 and bool(answer) and final_reason == "stop"
     session_id = None
     if capture_session:
-        completed = [event for event in events if event.get("type") == "step_finish"]
-        final = completed[-1] if completed else {}
-        part = final.get("part")
+        final = finished[-1] if finished else {}
         session_id = final.get("sessionID")
         if (
             malformed
             or not isinstance(session_id, str)
             or not OPENCODE_SESSION_ID.fullmatch(session_id)
-            or not isinstance(part, dict)
-            or part.get("type") != "step-finish"
-            or part.get("reason") != "stop"
-            or part.get("sessionID") != session_id
+            or not isinstance(final_part, dict)
+            or final_part.get("type") != "step-finish"
+            or final_part.get("reason") != "stop"
+            or final_part.get("sessionID") != session_id
             or any(
                 event.get("sessionID", session_id) != session_id
                 or (isinstance(event.get("part"), dict) and event["part"].get("sessionID", session_id) != session_id)
@@ -782,6 +836,14 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             )
         ):
             raise failure("opencode_invalid_session", "protocol")
+    if length_seen and not clean_final:
+        raise failure("output_limit", "protocol")
+    if tool_error and not unrecovered and clean_final and not error_event:
+        tool_error = False  # only read-only or recovered tool failures, run ended cleanly
+    if error_event or tool_error or code:
+        raise failure("cli_failed", source or "exit_status")
+    if not answer:
+        raise failure("cli_protocol_error", "protocol")
     return AgentResult(answer, version, metrics, session_id=session_id)
 
 

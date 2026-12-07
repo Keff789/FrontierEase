@@ -4,6 +4,40 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+- Write packages may declare `paths` (workspace-relative files or directories). Packages with disjoint paths run concurrently in one workspace; results list only in-scope changes and name others in `outside_paths`.
+- A shell call refused by the OpenCode permission policy no longer fails a cleanly finished run; refused edits and writes stay fatal.
+- Reject an invalid `verify` request at submission with the allowed arguments per check (`verify_rules`).
+- Instructions: split large work into whole modules with their tests and hand them to self-hosted workers in parallel.
+- Add `external_approved` for external agents the operator approved for workspace data; callers need no `allow_external`, `confidential` still blocks.
+- Offer `verify` only when checks are configured and list their IDs as an enum; add `read_only_paths` to mount checker tools such as a pytest virtualenv.
+- Instruction block and MCP instructions: plan packages before writing code, start them with `delegate_async` and work in parallel.
+- OpenCode workers may use read-only search tools (grep, glob, list) and a todo list inside the workspace; shell, network and external paths stay denied.
+- Failed read-only tool calls no longer fail a cleanly finished OpenCode run; failed edits, writes, patches and shell calls stay fatal unless the same tool later succeeds on the same file.
+- The worker report contract asks for targeted edits and multi-part writes so single replies stay within output limits.
+- The delegation instruction block prefers self-hosted workers whose hint fits, with narrowly scoped packages.
+- Show the last 32 native CLI tool events in per-task diagnostics, including timeouts and cancellations, and add an opt-in private JSONL tool trace via `FRONTIEREASE_DEBUG_TRACE_DIR`.
+- Add server-side acceptance checks (`AppConfig.verification_commands`, `verify` argument on `delegate`/`delegate_async`/`delegate_blocking`) with bounded `output_tail`, optional single session-continuation repair attempt (`repair_attempts: 1`), `TaskMetrics` fields (`verification_status`, `verification_command`, `verification_ms`, `repair_attempts`), and `acceptance_tests`/`worker_self_correction` records in `usage/autoeval.py`.
+- Advertise enabled agents in the delegation tool schemas and show optional operator hints and recent production observations in worker discovery.
+- Measure changed files and line diffs server-side for `write=true` delegations (`workspace_changes.py`), expose `changed_files`, `changed_files_truncated`, and `changed_lines` in job projections, record `files_changed`/`lines_added`/`lines_removed` in `TaskMetrics`, and emit `change_size` `QualityObservation` records in `usage/autoeval.py`.
+- Add the worker report contract (`AppConfig.worker_report_contract`, `AgentConfig.worker_report_contract`): append the structured `CHANGED:`/`CHECKS:`/`OPEN:` footer to delegation prompts (subject to `MAX_PROMPT_BYTES`) and extract that self-report block into `jobs._project` `summary` (up to 480 chars) while keeping `changed_files` server-measured.
+- Record every real delegation automatically in the local evaluation store (workflow, worker configuration, queue/startup/execution/inference spans, technical outcome, retries, cancellation, session continuations, caller blocking waits); `usage sync` backfills existing telemetry; opt out with `FRONTIEREASE_AUTO_EVALUATION=0`.
+- Add everyday evaluation reports: `report workflow`, `--origin production|benchmark`, `--period today|week`, coverage counts and distinguishable worker profiles; production observations never claim savings.
+- Compact `list_agents`: unknown capabilities and uninstalled ACP registry agents are counted instead of listed, cutting the caller-context cost of discovery (about 10x on the reference profile).
+- Benchmark runner: native parallel arm for Claude Code and isolation tests for every arm kind.
+- Document remote access (SSH stdio today; authenticated Streamable HTTP planned) in `docs/remote-access.md`.
+- Add structured quality feedback dimensions (`requirement_completeness`, `independent_tests`, `corrective_actor`, `final_quality`) in `feedback.py` and telemetry schema v6, the atomic `review_task` MCP tool and `Service.review_task`, and review guidance in `scripts/instructions_block.py`.
+- Add the evaluation foundation: separate quality, timing, intervention and requirement-fidelity records with provenance, worker performance profiles, `report quality|workers|timing`, `usage record|contract`, isolated-profile benchmark arms with arm kinds, and a complexity-classified benchmark suite with a four-module L fixture (see `docs/usage-reporting.md`).
+- Add optional `first_token_timeout_seconds` on `EndpointConfig`/`ResolvedEndpoint`, incremental SSE first-token detection and `first_token` timeout diagnostics in the OpenCode relay, millisecond `options.timeout` in generated OpenCode configs, and documentation for slow self-hosted endpoint timeout profiles.
+- Replace the narrow user-instruction block with a shared, provider-independent delegation-first block in `scripts/instructions_block.py`, add `scripts/setup_codex.py` for `$CODEX_HOME/AGENTS.md`, and update `scripts/setup_claude.py` and setup documentation for idempotent updates and byte-exact removal.
+- Forward a model's `reasoning_effort` to OpenCode as the native model option `reasoningEffort` (the previous `--variant` route only covered low, medium and high and silently did nothing without a reasoning flag).
+- Report a run whose last model step ended at the output limit as the new `output_limit` error instead of an unclear protocol or tool failure. Rejected tool attempts remain technical failures even when a final answer follows.
+- Tell callers through the MCP initialize instructions that workers may have no shell.
+- Record ACP token usage from the prompt response (input, output, total, reasoning, cache read) in task metrics when the agent reports it, and report an exhausted subscription allowance as the non-retryable `acp_usage_limited` error.
+- Document the official Codex ACP adapter as an external subscription-backed delegated worker with an isolated ChatGPT login (`docs/rutherford.md`); disabled example added to `examples/frontierease.yaml`.
+- Add the local usage ledger, price catalog, Claude Code and Codex OTLP/JSON ingestion, loopback collector, `frontierease report` CLI, paired-benchmark runner and savings comparison (see `docs/usage-reporting.md`).
+
 ## [0.2.0] - 2026-12-04
 
 - Add opt-in native OpenCode continuation using scoped single-use handles and private per-session data. Preserve cancellation during native execution and direct model requests.

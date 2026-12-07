@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import json
 import math
 import os
 import re
@@ -24,7 +25,7 @@ import sqlite3
 import stat
 import time
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,7 +49,7 @@ CREATE TABLE IF NOT EXISTS tickets(
     owner_id TEXT NOT NULL REFERENCES owners(owner_id),
     state TEXT NOT NULL CHECK(state IN ('queued', 'granted', 'quarantined')),
     workspace TEXT, write_access INTEGER NOT NULL CHECK(write_access IN (0, 1)),
-    deadline_ns INTEGER NOT NULL
+    deadline_ns INTEGER NOT NULL, paths TEXT
 );
 CREATE TABLE IF NOT EXISTS ticket_resources(
     ticket_id TEXT NOT NULL REFERENCES tickets(ticket_id) ON DELETE CASCADE,
@@ -67,6 +68,13 @@ class _Ticket:
     workspace: Path | None
     write: bool
     resources: frozenset[str]
+    paths: tuple[Path, ...] | None = None
+
+    @property
+    def scope(self) -> tuple[Path, ...]:
+        if self.paths:
+            return self.paths
+        return (self.workspace,) if self.workspace is not None else ()
 
 
 @dataclass(frozen=True)
@@ -136,7 +144,7 @@ def _workspace_conflict(first: _Ticket, second: _Ticket) -> bool:
         first.workspace is not None
         and second.workspace is not None
         and (first.write or second.write)
-        and _overlap(first.workspace, second.workspace)
+        and any(_overlap(a, b) for a in first.scope for b in second.scope)
     )
 
 
@@ -181,6 +189,15 @@ class SharedScheduler:
             with self._connection() as db:
                 db.execute("PRAGMA journal_mode=WAL")
                 db.executescript(_SCHEMA)
+                # Additive column: older processes sharing this catalogue ignore it and
+                # treat such tickets as whole-workspace grants, which is only stricter.
+                if "paths" not in {row[1] for row in db.execute("PRAGMA table_info(tickets)")}:
+                    try:
+                        db.execute("ALTER TABLE tickets ADD COLUMN paths TEXT")
+                    except sqlite3.OperationalError:
+                        # Another process added it concurrently.
+                        if "paths" not in {row[1] for row in db.execute("PRAGMA table_info(tickets)")}:
+                            raise
             with self._transaction() as db:
                 versions = db.execute("SELECT version FROM scheduler_meta").fetchall()
                 if not versions:
@@ -279,6 +296,7 @@ class SharedScheduler:
                 Path(row["workspace"]) if row["workspace"] is not None else None,
                 bool(row["write_access"]),
                 frozenset(resources.get(row["ticket_id"], set())),
+                tuple(Path(item) for item in json.loads(row["paths"])) if row["paths"] else None,
             )
             for row in db.execute("SELECT * FROM tickets ORDER BY sequence")
         ]
@@ -406,6 +424,7 @@ class SharedScheduler:
         *,
         workspace: Path | None = None,
         write: bool = False,
+        paths: Sequence[Path] | None = None,
         queue_timeout_seconds: float = 600.0,
     ) -> Reservation:
         """Queue one atomic grant; execution timeout starts after this returns.
@@ -426,6 +445,17 @@ class SharedScheduler:
             raise BackendError("scheduler_invalid_workspace") from exc
         if canonical is not None and not canonical.is_dir():
             raise BackendError("scheduler_invalid_workspace")
+        scoped: list[str] | None = None
+        if paths:
+            # Declared paths narrow a write grant inside its workspace; they may not exist yet.
+            if canonical is None or not write:
+                raise BackendError("invalid_paths")
+            scoped = []
+            for item in paths:
+                resolved = Path(item).resolve(strict=False)
+                if resolved == canonical or not resolved.is_relative_to(canonical):
+                    raise BackendError("invalid_paths")
+                scoped.append(str(resolved))
         ticket_id, generation = secrets.token_hex(16), secrets.token_hex(24)
         started = time.monotonic()
         deadline = started + queue_timeout_seconds
@@ -436,8 +466,8 @@ class SharedScheduler:
                     raise BackendError("scheduler_capacity_mismatch")
                 db.execute("INSERT OR IGNORE INTO resources VALUES (?, ?)", (key, capacity))
             db.execute(
-                "INSERT INTO tickets(ticket_id, generation, owner_id, state, workspace, write_access, deadline_ns) "
-                "VALUES (?, ?, ?, 'queued', ?, ?, ?)",
+                "INSERT INTO tickets(ticket_id, generation, owner_id, state, workspace, write_access, deadline_ns, paths) "
+                "VALUES (?, ?, ?, 'queued', ?, ?, ?, ?)",
                 (
                     ticket_id,
                     generation,
@@ -445,6 +475,7 @@ class SharedScheduler:
                     str(canonical) if canonical else None,
                     int(write),
                     int(deadline * 1e9),
+                    json.dumps(sorted(set(scoped))) if scoped else None,
                 ),
             )
             db.executemany("INSERT INTO ticket_resources VALUES (?, ?)", [(ticket_id, key) for key in values])

@@ -13,7 +13,7 @@ from typing import Literal
 from .cli_diagnostics import CLIObservation
 
 TimeoutSource = Literal["api", "opencode_relay", "acp", "task"]
-TimeoutPhase = Literal["connect", "initialization", "read", "inactivity", "task"]
+TimeoutPhase = Literal["connect", "initialization", "read", "inactivity", "first_token", "task"]
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,7 @@ class TimeoutObservation:
             "initialization",
             "read",
             "inactivity",
+            "first_token",
             "task",
         ):
             raise ValueError("Invalid timeout classification")

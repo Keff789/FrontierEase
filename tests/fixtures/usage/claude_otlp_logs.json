@@ -1,0 +1,188 @@
+[
+ {
+  "resourceLogs": [
+   {
+    "resource": {
+     "attributes": []
+    },
+    "scopeLogs": [
+     {
+      "scope": {
+       "name": "com.anthropic.claude_code.events"
+      },
+      "logRecords": [
+       {
+        "timeUnixNano": "1796497890206000000",
+        "body": {
+         "stringValue": "claude_code.user_prompt"
+        },
+        "attributes": [
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "bc0acdc6-662a-4cb4-89c1-88d32913dc6c"
+          }
+         },
+         {
+          "key": "event.name",
+          "value": {
+           "stringValue": "user_prompt"
+          }
+         },
+         {
+          "key": "event.sequence",
+          "value": {
+           "intValue": 8
+          }
+         },
+         {
+          "key": "prompt.id",
+          "value": {
+           "stringValue": "f82faf9a-3253-4bed-aebe-5047a6953159"
+          }
+         }
+        ]
+       },
+       {
+        "timeUnixNano": "1796497891161000000",
+        "body": {
+         "stringValue": "claude_code.api_request"
+        },
+        "attributes": [
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "bc0acdc6-662a-4cb4-89c1-88d32913dc6c"
+          }
+         },
+         {
+          "key": "event.name",
+          "value": {
+           "stringValue": "api_request"
+          }
+         },
+         {
+          "key": "event.sequence",
+          "value": {
+           "intValue": 9
+          }
+         },
+         {
+          "key": "prompt.id",
+          "value": {
+           "stringValue": "f82faf9a-3253-4bed-aebe-5047a6953159"
+          }
+         },
+         {
+          "key": "model",
+          "value": {
+           "stringValue": "claude-haiku-5-5"
+          }
+         },
+         {
+          "key": "input_tokens",
+          "value": {
+           "intValue": 2
+          }
+         },
+         {
+          "key": "output_tokens",
+          "value": {
+           "intValue": 4
+          }
+         },
+         {
+          "key": "cache_read_tokens",
+          "value": {
+           "intValue": 9444
+          }
+         },
+         {
+          "key": "cache_creation_tokens",
+          "value": {
+           "intValue": 13528
+          }
+         },
+         {
+          "key": "cost_usd",
+          "value": {
+           "doubleValue": 0.00280224
+          }
+         },
+         {
+          "key": "duration_ms",
+          "value": {
+           "intValue": 908
+          }
+         },
+         {
+          "key": "ttft_ms",
+          "value": {
+           "intValue": 894
+          }
+         },
+         {
+          "key": "request_id",
+          "value": {
+           "stringValue": "req_011Chj7GbFrnCLkLQdAtrDbf"
+          }
+         },
+         {
+          "key": "speed",
+          "value": {
+           "stringValue": "normal"
+          }
+         }
+        ]
+       },
+       {
+        "timeUnixNano": "1796497891161000000",
+        "body": {
+         "stringValue": "claude_code.assistant_response"
+        },
+        "attributes": [
+         {
+          "key": "session.id",
+          "value": {
+           "stringValue": "bc0acdc6-662a-4cb4-89c1-88d32913dc6c"
+          }
+         },
+         {
+          "key": "event.name",
+          "value": {
+           "stringValue": "assistant_response"
+          }
+         },
+         {
+          "key": "event.sequence",
+          "value": {
+           "intValue": 10
+          }
+         },
+         {
+          "key": "prompt.id",
+          "value": {
+           "stringValue": "f82faf9a-3253-4bed-aebe-5047a6953159"
+          }
+         },
+         {
+          "key": "request_id",
+          "value": {
+           "stringValue": "req_011Chj7GbFrnCLkLQdAtrDbf"
+          }
+         },
+         {
+          "key": "model",
+          "value": {
+           "stringValue": "claude-haiku-5-5"
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ }
+]

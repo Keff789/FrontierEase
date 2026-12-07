@@ -8,15 +8,16 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
-START = "\n<!-- frontierease-delegation-start -->"
-END = "<!-- frontierease-delegation-end -->\n"
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from instructions_block import END, START, has_markers, instruction_text, stage_instructions  # noqa: E402, F401
 
 
 def config_directory() -> Path:
@@ -42,46 +43,6 @@ def read_registry(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict) or not isinstance(data.get("mcpServers", {}), dict):
         raise ValueError("Invalid existing Claude registry")
     return data
-
-
-def instruction_text(existing: str, server: str, remove: bool) -> str:
-    if START in existing or END in existing:
-        if existing.count(START) != 1 or existing.count(END) != 1:
-            raise ValueError("Review the existing FrontierEase instruction markers")
-        before, marked = existing.split(START, 1)
-        _, after = marked.split(END, 1)
-        existing = before + after
-    if remove:
-        return existing
-    block = (
-        f"{START}\n"
-        "## FrontierEase delegation\n\n"
-        f"In FrontierEase projects, use the configured {server} MCP server for approved, coherent work packages. "
-        "Use delegate_blocking for one package, or submit independent scopes once with delegate_async and "
-        "collect them with one blocking wait_jobs call. Keep outputs compact and artifacts in approved workspaces. "
-        "Use the configured worker reasoning level and approximately 600 seconds for execution, with a separate "
-        "caller-wait deadline. Independently validate artifacts. Keep failures, rework, latency and available usage "
-        "in the local record. Unknown subscription usage stays unknown. Restrict unencrypted routes to synthetic "
-        "or explicitly non-sensitive inputs.\n"
-        f"{END}"
-    )
-    return existing + block
-
-
-def stage_instructions(path: Path, contents: str) -> Path:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if path.is_symlink():
-        raise ValueError("Review the symlinked Claude instruction file before updating it")
-    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
-    descriptor, temporary = tempfile.mkstemp(prefix=".frontierease-instructions-", dir=path.parent)
-    try:
-        os.fchmod(descriptor, mode)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            output.write(contents)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
-    return Path(temporary)
 
 
 def run_cli(claude: str, arguments: list[str], payload: dict[str, Any] | None = None) -> None:
@@ -145,9 +106,9 @@ def main(argv: list[str] | None = None) -> int:
                 if instructions.stat().st_size > 1024 * 1024:
                     raise ValueError("Review the existing Claude instructions before updating them")
                 prior = instructions.read_bytes()
-        if options.instructions or (options.remove and prior is not None and START.encode() in prior):
+        if options.instructions or (options.remove and prior is not None and has_markers(prior)):
             updated = instruction_text(prior.decode("utf-8") if prior is not None else "", options.name, options.remove)
-            staged = stage_instructions(instructions, updated)
+            staged = stage_instructions(instructions, updated, label="Claude instruction file")
         changed = existing is not None if options.remove else existing is None
         if changed:
             if options.remove:

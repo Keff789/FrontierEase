@@ -91,6 +91,7 @@ async def test_mcp_sdk_handler_preserves_cancellation_and_successful_reader_resu
         "list_providers",
         "report_feedback",
         "report_issue",
+        "review_task",
     }
     assert json.loads((await call(server, "list_models", {})).content[0].text) == {"models": []}
     success = await call(server, "ask", {"model": "selected", "prompt": "synthetic"})

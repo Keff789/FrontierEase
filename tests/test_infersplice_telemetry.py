@@ -313,7 +313,7 @@ class TestTelemetry(unittest.TestCase):
         record = reopened.attach_feedback(task.task_id, Feedback("failure_category", "execution_failure"))
         self.assertEqual(TelemetryStore(self.store.path).list_feedback(), [record])
         with closing(sqlite3.connect(self.store.path)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
 
     def test_schema_two_migration_preserves_feedback_and_adds_caller_evaluation(self):
         task = self.store.start_task(backend="mock")
@@ -364,7 +364,7 @@ class TestTelemetry(unittest.TestCase):
             {"partially_accepted": 1},
         )
         with closing(sqlite3.connect(self.store.path)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertIsNone(
                 connection.execute("SELECT name FROM sqlite_master WHERE name='task_feedback_v2'").fetchone()
             )
@@ -420,7 +420,7 @@ class TestTelemetry(unittest.TestCase):
         reopened = TelemetryStore(self.store.path)
         self.assertEqual(reopened.list_feedback(), [original])
         with closing(sqlite3.connect(self.store.path)) as connection, connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertIsNotNone(
                 connection.execute("SELECT name FROM sqlite_master WHERE name='task_diagnostics'").fetchone()
             )
@@ -611,6 +611,90 @@ class TestTelemetry(unittest.TestCase):
         self.store.export_jsonl(output)
         self.assertEqual(self.store.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+
+    def test_schema_five_migration_preserves_feedback_and_adds_quality_dimensions(self):
+        task = self.store.start_task(backend="mock")
+        completed = self.store.finish_task(task.task_id, status="completed")
+        original_time = "2026-01-01T00:00:00+00:00"
+        with closing(sqlite3.connect(self.store.path)) as connection, connection:
+            connection.execute("DROP TABLE task_feedback")
+            connection.execute("""CREATE TABLE task_feedback (
+                task_id TEXT NOT NULL REFERENCES tasks(task_id),
+                dimension TEXT NOT NULL,
+                count_value INTEGER,
+                enum_value TEXT,
+                recorded_at TEXT NOT NULL,
+                PRIMARY KEY(task_id, dimension),
+                CHECK (
+                    (dimension IN ('retries','rework') AND typeof(count_value)='integer'
+                        AND count_value >= 0 AND enum_value IS NULL)
+                    OR (count_value IS NULL AND enum_value IS NOT NULL AND (
+                        (dimension='caller_evaluation' AND enum_value IN (
+                            'accepted','partially_accepted','rejected','not_evaluated'))
+                        OR (dimension='verifier_verdict' AND enum_value IN ('passed','failed','inconclusive','not_run'))
+                        OR (dimension='failure_category' AND enum_value IN (
+                            'none','timeout','cancelled','permission_denied','backend_unavailable',
+                            'api_incompatibility','invalid_response','execution_failure','incorrect_result','unknown'))
+                        OR (dimension='api_compatibility' AND enum_value IN ('compatible','incompatible','not_checked'))
+                        OR (dimension='improvement_area' AND enum_value IN (
+                            'reasoning','instruction_following','tool_use','implementation','verification',
+                            'api_compatibility','reliability','performance','resource_efficiency',
+                            'permissions','configuration'))
+                    ))
+                )
+            )""")
+            connection.execute(
+                "INSERT INTO task_feedback VALUES (?,?,?,?,?)",
+                (task.task_id, "caller_evaluation", None, "partially_accepted", original_time),
+            )
+            connection.execute("PRAGMA user_version=5")
+        reopened = TelemetryStore(self.store.path)
+        self.assertEqual(reopened.get_task(task.task_id), completed)
+        preserved = reopened.list_feedback()[0]
+        self.assertEqual(
+            (preserved.dimension, preserved.value, preserved.recorded_at),
+            ("caller_evaluation", "partially_accepted", original_time),
+        )
+        reopened.attach_feedback_batch(
+            task.task_id,
+            [
+                Feedback("requirement_completeness", "partial"),
+                Feedback("independent_tests", "passed"),
+                Feedback("corrective_actor", "primary_agent"),
+                Feedback("final_quality", "accepted"),
+            ],
+        )
+        enums = TelemetryStore(self.store.path).feedback_report()["direct"]["enums"]
+        self.assertEqual(enums["requirement_completeness"], {"partial": 1})
+        self.assertEqual(enums["independent_tests"], {"passed": 1})
+        self.assertEqual(enums["corrective_actor"], {"primary_agent": 1})
+        self.assertEqual(enums["final_quality"], {"accepted": 1})
+        with closing(sqlite3.connect(self.store.path)) as connection, connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertIsNone(
+                connection.execute("SELECT name FROM sqlite_master WHERE name='task_feedback_v5'").fetchone()
+            )
+
+    def test_feedback_batch_is_atomic_and_enforces_owner(self):
+        owner = "a" * 64
+        other_owner = "b" * 64
+        task = self.store.start_task(backend="mock", owner_id=owner)
+        self.store.finish_task(task.task_id, status="completed")
+        self.store.attach_feedback(task.task_id, Feedback("caller_evaluation", "accepted"), owner_id=owner)
+        with self.assertRaises(KeyError):
+            self.store.attach_feedback_batch(
+                task.task_id, [Feedback("final_quality", "accepted")], owner_id=other_owner
+            )
+        with self.assertRaises(ValueError):
+            self.store.attach_feedback_batch(
+                task.task_id,
+                [Feedback("final_quality", "rejected"), Feedback("caller_evaluation", "rejected")],
+                owner_id=owner,
+            )
+        recorded = self.store.list_feedback()
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual(recorded[0].dimension, "caller_evaluation")
+        self.assertEqual(recorded[0].value, "accepted")
 
 
 if __name__ == "__main__":

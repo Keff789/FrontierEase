@@ -13,7 +13,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from rutherford.acp.descriptors import AgentDescriptor, default_registry
 from rutherford.acp.permission import PermissionPolicy
@@ -266,6 +266,12 @@ async def run_local_acp(
                     raise BackendError("response_too_large")
                 if error_code == ErrorCode.ACP_TURN_TIMEOUT:
                     raise BackendError("timeout")
+                message = (result.error.message if result.error is not None else "") or ""
+                if error_code == ErrorCode.RATE_LIMITED or re.search(
+                    r"usage limit|rate.?limit|too many requests|quota|\b429\b", message, re.IGNORECASE
+                ):
+                    # Subscription allowance exhausted: fail fast; never retry or fall back to paid API billing.
+                    raise BackendError("acp_usage_limited")
                 raise BackendError("acp_failed")
             if result.stop_reason is not None:
                 raise BackendError("acp_incomplete_turn")
@@ -274,9 +280,16 @@ async def run_local_acp(
             version = result.provenance.cli_version if result.provenance else None
             if not version or not re.fullmatch(r"[A-Za-z0-9._+-]{1,96}", version):
                 version = None
+            metrics: Any = {"backend_roundtrip_ms": result.duration_s * 1000}
+            cost = getattr(result, "cost", None)
+            if cost is not None:
+                for name in ("input_tokens", "output_tokens", "total_tokens", "reasoning_tokens", "cache_read_tokens"):
+                    value = getattr(cost, name, None)
+                    if value is not None:
+                        metrics[name] = value
             return AgentResult(
                 result.text,
                 version,
-                {"backend_roundtrip_ms": result.duration_s * 1000},
+                metrics,
                 session_id=result.session_id if agent.acp_session_continuation else None,
             )

@@ -40,12 +40,16 @@ for line in sys.stdin:
         result = {"sessionId": "fixture"}
     elif method == "session/prompt":
         prompt = request["params"]["prompt"][0]["text"]
+        prompt = prompt.split("\\n\\nEnd your reply with at most 10 lines:", 1)[0]
         if prompt.startswith("timeout-descendant-"):
             subprocess.Popen(
                 [sys.executable, "-c", "import time; time.sleep(20)", prompt],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             time.sleep(20)
+        if prompt == "usage-limit":
+            send({"id": request["id"], "error": {"code": -32000, "message": "You've hit your usage limit. Try again later."}})
+            continue
         assert not os.environ.get("TEST_HOST_SECRET")
         assert os.environ["INFERSPLICE_DELEGATION_DEPTH"] == "1"
         assert Path("input.txt").read_text() == "test input"
@@ -156,7 +160,13 @@ def test_acp_discovery_is_separate_from_configured_agents(acp_service: tuple[Ser
     listing = service.list_agents()
     assert [agent["id"] for agent in listing["agents"]] == ["fixture"]
     assert service.list_models()["models"][0]["locality"] == "local"
-    assert any(agent["id"] == "antigravity" for agent in listing["acp_registry"])
+    from frontierease.acp_runtime import discover_local_acp
+
+    registry = discover_local_acp()
+    assert any(agent["id"] == "antigravity" for agent in registry)
+    # Only installed registry agents are listed; the rest are counted to keep the caller context small.
+    assert listing["acp_registry"] == [agent for agent in registry if agent["executable_found"]]
+    assert listing["acp_registry_not_installed"] == len(registry) - len(listing["acp_registry"])
     assert all(set(agent) == {"id", "display_name", "executable_found"} for agent in listing["acp_registry"])
 
 
@@ -230,3 +240,10 @@ async def test_acp_reports_required_official_authentication_without_agent_detail
     result = await service.execute("delegate", _args(workspace))
     assert result["error"] == {"code": "acp_auth_required"}
     assert "synthetic private sign-in detail" not in repr(result)
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"), reason="Linux bubblewrap required")
+async def test_acp_subscription_limit_fails_fast_with_a_specific_code(acp_service: tuple[Service, Path]) -> None:
+    service, workspace = acp_service
+    result = await service.execute("delegate", _args(workspace, "usage-limit"))
+    assert result["error"] == {"code": "acp_usage_limited"}
