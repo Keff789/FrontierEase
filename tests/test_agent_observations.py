@@ -78,9 +78,10 @@ def test_observations_filter_origin_age_and_agent_and_cache_missing_data(
         age_days: int = 0,
         has_workflow: bool = True,
         metrics: TaskMetrics | None = None,
+        error_class: str | None = None,
     ) -> None:
         task = telemetry.start_task(backend="codex", model="shared-model", agent_id=agent_id)
-        telemetry.finish_task(task.task_id, status=status, metrics=metrics)
+        telemetry.finish_task(task.task_id, status=status, metrics=metrics, error_class=error_class)
         ended = datetime.now(timezone.utc) - timedelta(days=age_days)
         with closing(sqlite3.connect(telemetry.path)) as db, db:
             db.execute(
@@ -106,6 +107,7 @@ def test_observations_filter_origin_age_and_agent_and_cache_missing_data(
     add("first", "completed", 90000, age_days=31)
     add("first", "completed", 90000, has_workflow=False)
     add("second", "completed", 11000, metrics=TaskMetrics(output_tokens=100))
+    add("second", "failed", 0, error_class="external_denied")  # policy refusal, not a worker outcome
     add(None, "completed", 90000)
     telemetry.start_task(backend="codex", agent_id="first")
 

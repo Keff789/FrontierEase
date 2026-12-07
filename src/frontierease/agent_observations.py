@@ -21,6 +21,11 @@ _RECENT_PRODUCTION = """
     JOIN usage.eval_dispositions AS d ON d.task_id = t.task_id
     LEFT JOIN usage.eval_workflows AS w ON w.workflow_id = d.workflow_id
     WHERE t.ended_at BETWEEN ? AND ? AND t.status != 'running'
+      -- Requests refused by policy before a worker started say nothing about the worker.
+      AND COALESCE(t.error_class, '') NOT IN (
+        'external_denied', 'workspace_denied', 'permission_denied', 'model_not_allowed', 'agent_unavailable',
+        'invalid_verification', 'prompt_too_large', 'recursive_delegation'
+      )
     GROUP BY t.task_id
     HAVING COUNT(*) = 1 AND MAX(w.workflow_id) IS NOT NULL AND MAX(w.arm) IS NULL
 """
