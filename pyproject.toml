@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "frontierease"
-version = "0.3.0rc3"
+version = "0.3.0rc4"
 description = "Local model consultation and isolated ACP coding delegation over MCP"
 readme = "README.md"
 requires-python = ">=3.11"
