@@ -244,7 +244,7 @@ def _delegate_description(
                 short += f", Median {duration:.0f} s"
             details.append(short)
         if agent.external_approved and agent.locality != "local":
-            details.append("operator-approved for workspace data, no allow_external needed")
+            details.append("operator-approved")
         entry = key + (" – " + ", ".join(details) if details else "")
         length += len(entry) + (2 if entries else 0)
         if length > _DESCRIPTION_LIMIT:

@@ -55,7 +55,7 @@ async def test_unapproved_external_agent_still_requires_consent(tmp_path, runner
 
 def test_description_marks_approved_agents(tmp_path):
     agents = make_service(tmp_path, approved=True).config.agents
-    assert "no allow_external needed" in _delegate_description("Run.", agents, {})
-    assert "allow_external" not in _delegate_description(
+    assert "operator-approved" in _delegate_description("Run.", agents, {})
+    assert "operator-approved" not in _delegate_description(
         "Run.", make_service(tmp_path, approved=False).config.agents, {}
     )
