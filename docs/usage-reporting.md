@@ -185,6 +185,10 @@ alone passed 12/14 (13 min). Caller: Claude Code, same model and isolated profil
 | r1 | FrontierEase | 222.5 | 10 | 343,423 | 47,654 | 27,998 | 1.010 | 14/14 |
 | r2 | direct | 249.2 | 18 | 681,970 | 45,835 | 31,010 | 1.123 | 14/14 |
 | r2 | FrontierEase | 605.7 | 12 | 428,915 | 38,365 | 19,239 | 0.778 | 14/14 |
+| r3 | FrontierEase (module guidance) | 768.1 | 14 | 524,567 | 48,993 | 20,774 | 0.912 | 14/14 |
+| r4 | FrontierEase (module guidance) | 2384.8 | 14 | 591,606 | 53,275 | 24,891 | 1.042 | 14/14 |
+| r5 | FrontierEase (rc8) | 204.6 | 12 | 422,639 | 42,538 | 26,415 | 0.953 | 14/14 |
+| r6 | FrontierEase (rc8) | 1603.3 | 12 | 437,751 | 45,768 | 21,993 | 0.894 | 14/14 |
 
 - r1 FrontierEase: the caller planned to delegate tests and README to a self-hosted worker but was refused
   (`external_denied`) and did the work itself. This led to operator approval (`external_approved`) and listed checks.
@@ -192,4 +196,14 @@ alone passed 12/14 (13 min). Caller: Claude Code, same model and isolated profil
   server-side pytest passed) and wrote the README meanwhile. Against the mean of both direct runs: client cost -30%,
   caller output -38%, cache reads -35%; wall time 2.4x. A first submission was refused for a non-allowed pytest flag
   and cost one extra round trip.
-- One fixture, one delegated run: an observation, not a general claim. The caller still kept the core implementation.
+- r3/r4 (instructions asking for whole modules per worker): the caller handed modules to DeepSeek and Qwen in
+  parallel. Every DeepSeek job ended as `cli_tool_error` because the sandbox refused its shell call, although it had
+  written up to 613 lines; the caller redid that work. Qwen delivered 397 and 444 lines (verify passed in r4). Cost
+  stayed near direct, wall time grew to 3.1x and 9.7x. Fixed in rc8: a refused shell call is no longer fatal, refused
+  edit or write calls still are.
+- r5 (rc8): the caller did not delegate; cost -14% against direct, wall time on par.
+- r6 (rc8): DeepSeek delivered 504 lines in 7 files in 145 s, Qwen 603 lines in 6 files in 24.7 min, both with
+  server-side pytest passed and no repair. Against direct: client cost -20%, caller output -29%; wall time 6.5x,
+  dominated by the slow Qwen job.
+- Delegation is not deterministic: with the same instructions the caller tried to delegate in 5 of 6 FrontierEase runs. The caller still
+  kept shared interfaces and integration. Observations on one fixture, not a general claim.
