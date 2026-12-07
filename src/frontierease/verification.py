@@ -153,7 +153,9 @@ async def run_verification(request: VerifyRequest, workspace: Path) -> dict[str,
     try:
         if use_bwrap:
             with tempfile.TemporaryDirectory(prefix="frontierease-verify-") as runtime_dir:
-                bwrap_argv = cli._bwrap_command(full_argv[0], workspace, Path(runtime_dir), write=True)
+                bwrap_argv = cli._bwrap_command(
+                    full_argv[0], workspace, Path(runtime_dir), write=True, read_only=tuple(command.read_only_paths)
+                )
                 exit_code, stdout, stderr = await cli._run_process(
                     bwrap_argv + full_argv,
                     cwd=workspace,

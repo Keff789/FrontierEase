@@ -89,9 +89,16 @@ _REVIEW_ENUM_DIMENSIONS: tuple[FeedbackDimension, ...] = (
 _REVIEW_COUNT_DIMENSIONS = ("retries", "rework")
 
 
-def _make_tools(agent_ids: list[str]) -> list[Tool]:
+def _make_tools(agent_ids: list[str], verification_ids: list[str] | None = None) -> list[Tool]:
     agent = {**IDENTIFIER, "enum": agent_ids} if agent_ids else IDENTIFIER.copy()
-    delegate_properties = {"agent": agent, **DELEGATE_PROPERTIES}
+    delegate_properties: dict[str, Any] = {"agent": agent, **DELEGATE_PROPERTIES}
+    if verification_ids:
+        # Only operator-configured checks exist; listing them keeps callers from guessing command names.
+        verify_properties = dict(cast("dict[str, Any]", VERIFY_SCHEMA["properties"]))
+        verify_properties["command"] = {**IDENTIFIER, "enum": verification_ids}
+        delegate_properties["verify"] = {**VERIFY_SCHEMA, "properties": verify_properties}
+    else:
+        delegate_properties.pop("verify")
     tools = [
         _tool("list_models", "List configured model IDs, provider routes and supported agents."),
         _tool("list_providers", "List configured providers and API protocols."),
@@ -222,8 +229,11 @@ def _delegate_description(
         details = []
         hint = agent.hint
         executable = Path(agent.executable).name if agent.executable else agent.backend
-        if hint and "/" not in hint and "\\" not in hint and not re.search(
-            rf"(?<![\w.-]){re.escape(executable)}(?![\w.-])", hint, re.IGNORECASE
+        if (
+            hint
+            and "/" not in hint
+            and "\\" not in hint
+            and not re.search(rf"(?<![\w.-]){re.escape(executable)}(?![\w.-])", hint, re.IGNORECASE)
         ):
             details.append(hint)
         observation = observed.get(key)
@@ -233,6 +243,8 @@ def _delegate_description(
             if duration is not None:
                 short += f", Median {duration:.0f} s"
             details.append(short)
+        if agent.external_approved and agent.locality != "local":
+            details.append("operator-approved for workspace data, no allow_external needed")
         entry = key + (" – " + ", ".join(details) if details else "")
         length += len(entry) + (2 if entries else 0)
         if length > _DESCRIPTION_LIMIT:
@@ -242,14 +254,13 @@ def _delegate_description(
 
 
 INSTRUCTIONS = (
-    "Delegate only large coherent packages with scope and an acceptance check. Do small and medium changes yourself. "
-    "Choose workers using hints and observations in the delegate description. Use list_agents only if needed. "
-    "Honor data policy (non-confidential-only routes: synthetic or non-sensitive data "
-    "only; allow_external only for non-confidential workspaces). Never delegate to a worker using your own client "
-    "or subscription. Use delegate_blocking for one package or "
-    "delegate_async followed by one wait_jobs call; never poll. Request compact results. Verify with one "
-    "deterministic check and the diff, read files only where a check fails, never redo the worker's work; no "
-    "recursive delegation or uncontrolled retries. Workers may have no shell: say so and run tests yourself. "
+    "Delegate only large coherent packages with scope and an acceptance check; do small and medium changes yourself. "
+    "Choose workers by the hints and observations in the delegate description. Use list_agents only if needed. "
+    "Honor data policy: allow_external only for non-confidential workspaces, not needed for operator-approved agents. "
+    "Never delegate to a worker using your own client or subscription. Plan packages before writing code, start them "
+    "with delegate_async, work in parallel, then call wait_jobs once (delegate_blocking if nothing else is left); "
+    "never poll. Verify with one deterministic check (verify, if offered) and the diff, read files only where a check "
+    "fails, never redo the worker's work; no recursive delegation or uncontrolled retries. Workers may have no shell. "
     "After substantial delegated work call review_task once. Unknown usage stays unknown."
 )
 
@@ -266,7 +277,7 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
         "health_check": service.health_check,
     }
     agents = {key: agent for key, agent in sorted(service.config.agents.items()) if agent.enabled}
-    tools = _make_tools(list(agents))
+    tools = _make_tools(list(agents), sorted(service.config.verification_commands))
     validators = {tool.name: Draft202012Validator(tool.inputSchema) for tool in tools}
 
     async def list_tools() -> list[Tool]:
@@ -274,9 +285,11 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
             return tools
         observed = service.agent_observations.get()
         return [
-            tool.model_copy(update={"description": _delegate_description(tool.description or "", agents, observed)})
-            if tool.name in _DELEGATION_TOOLS
-            else tool
+            (
+                tool.model_copy(update={"description": _delegate_description(tool.description or "", agents, observed)})
+                if tool.name in _DELEGATION_TOOLS
+                else tool
+            )
             for tool in tools
         ]
 

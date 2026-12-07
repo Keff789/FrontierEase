@@ -4,6 +4,9 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Add `external_approved` for external agents the operator approved for workspace data; callers need no `allow_external`, `confidential` still blocks.
+- Offer `verify` only when checks are configured and list their IDs as an enum; add `read_only_paths` to mount checker tools such as a pytest virtualenv.
+- Instruction block and MCP instructions: plan packages before writing code, start them with `delegate_async` and work in parallel.
 - OpenCode workers may use read-only search tools (grep, glob, list) and a todo list inside the workspace; shell, network and external paths stay denied.
 - Failed read-only tool calls no longer fail a cleanly finished OpenCode run; failed edits, writes, patches and shell calls stay fatal unless the same tool later succeeds on the same file.
 - The worker report contract asks for targeted edits and multi-part writes so single replies stay within output limits.

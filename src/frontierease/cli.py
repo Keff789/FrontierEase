@@ -382,7 +382,9 @@ def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: 
     }
 
 
-def _bwrap_command(executable: str, workspace: Path, runtime: Path, write: bool) -> list[str]:
+def _bwrap_command(
+    executable: str, workspace: Path, runtime: Path, write: bool, read_only: tuple[Path, ...] = ()
+) -> list[str]:
     bwrap = shutil.which("bwrap", path=SAFE_PATH)
     if sys.platform != "linux" or not bwrap:
         raise BackendError("sandbox_unavailable")
@@ -413,6 +415,8 @@ def _bwrap_command(executable: str, workspace: Path, runtime: Path, write: bool)
     executable_path = Path(executable)
     if not executable_path.is_relative_to(Path("/usr")) and executable_path.parent not in (Path("/bin"), Path("/sbin")):
         argv += ["--ro-bind", executable, executable]
+    for path in read_only:
+        argv += ["--ro-bind", str(path), str(path)]
     argv += ["--bind", str(runtime), str(runtime)]
     argv += ["--bind" if write else "--ro-bind", str(workspace), str(workspace)]
     if (workspace / ".git").exists():

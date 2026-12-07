@@ -8,7 +8,7 @@ import re
 from collections.abc import Hashable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlsplit, urlunsplit
 
 import yaml
@@ -268,6 +268,9 @@ class AgentConfig(_CapableRecord):
     backend: AgentBackend
     executable: str | None = None
     hint: str | None = Field(default=None, max_length=160)
+    # The operator approved sending workspace data to this external agent, so callers need not pass allow_external.
+    # A caller's confidential=true still blocks it.
+    external_approved: bool = False
     acp_args: list[str] = Field(default_factory=list, max_length=32, repr=False)
     acp_executable_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
     acp_profile: ACPProfile | None = Field(default=None, repr=False)
@@ -394,6 +397,19 @@ class VerificationCommand(_Record):
     max_output_bytes: int = Field(default=4000, ge=1, le=65536)
     workspaces: list[Path] | None = None
     allow_env: list[str] = Field(default_factory=list, max_length=32)
+    # Extra directories mounted read-only inside the sandbox, e.g. a checker virtualenv with pytest.
+    read_only_paths: list[Path] = Field(default_factory=list, max_length=16)
+
+    @field_validator("read_only_paths", mode="before")
+    @classmethod
+    def valid_read_only_paths(cls, value: object) -> list[Path]:
+        if not isinstance(value, list):
+            raise ValueError("Read-only paths must be a list")
+        paths = [Path(item) if isinstance(item, (str, Path)) else None for item in value]
+        for path in paths:
+            if path is None or not path.is_absolute() or path == Path("/") or not path.is_dir():
+                raise ValueError("Read-only paths must be existing absolute directories other than /")
+        return cast("list[Path]", paths)
 
     @field_validator("argv")
     @classmethod

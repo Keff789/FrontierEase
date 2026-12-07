@@ -558,7 +558,8 @@ class Service:
                 for key in ("FRONTIEREASE_DELEGATION_DEPTH", "INFERSPLICE_DELEGATION_DEPTH")
             ):
                 raise BackendError("recursive_delegation")
-            if args.pop("confidential", False):
+            confidential = bool(args.pop("confidential", False))
+            if confidential:
                 args["allow_external"] = False
             if operation == "ask":
                 if model is None or model.endpoint is None or model_key is None:
@@ -592,6 +593,7 @@ class Service:
                         changes_out=changes_out,
                         verification_out=verification_out,
                         verification_metrics=verification_metrics,
+                        confidential=confidential,
                     )
                 output = result.text
                 agent_version = result.agent_version
@@ -696,6 +698,7 @@ class Service:
         changes_out: dict[str, Any] | None = None,
         verification_out: dict[str, Any] | None = None,
         verification_metrics: dict[str, Any] | None = None,
+        confidential: bool = False,
     ) -> tuple[cli.AgentResult, str | None]:
         if not agent or not agent.enabled:
             raise BackendError("agent_unavailable")
@@ -704,7 +707,7 @@ class Service:
         write = args.get("write", False)
         if write and not self.config.allow_write:
             raise BackendError("permission_denied")
-        allow_external = args.get("allow_external", False)
+        allow_external = args.get("allow_external", False) or (agent.external_approved and not confidential)
         if agent.locality != "local" and not allow_external:
             raise BackendError("external_denied")
         if args.get("model") is not None and (not model or args["model"] not in agent.models):

@@ -348,7 +348,50 @@ def test_mcp_schema_supports_verify(tmp_path: Path) -> None:
     service, _ = _make_service(tmp_path)
     make_server(service)
     for tool_name in ("delegate", "delegate_async", "delegate_blocking"):
-        tool = next(t for t in _make_tools(["worker"]) if t.name == tool_name)
+        tool = next(t for t in _make_tools(["worker"], ["pytest"]) if t.name == tool_name)
         assert "verify" in tool.inputSchema["properties"]
         verify_schema = tool.inputSchema["properties"]["verify"]
         assert verify_schema["properties"]["repair_attempts"]["enum"] == [0, 1]
+
+
+def test_verify_lists_configured_commands_and_is_absent_without_any() -> None:
+    with_checks = {t.name: t for t in _make_tools(["worker"], ["lint", "pytest"])}
+    assert with_checks["delegate_async"].inputSchema["properties"]["verify"]["properties"]["command"]["enum"] == [
+        "lint",
+        "pytest",
+    ]
+    without = {t.name: t for t in _make_tools(["worker"])}
+    assert "verify" not in without["delegate_blocking"].inputSchema["properties"]
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not Path("/usr/bin/bwrap").exists() or not Path("/usr/bin/python3").exists(),
+    reason="needs Linux bubblewrap and a system Python",
+)
+@pytest.mark.parametrize("mounted", [False, True])
+async def test_read_only_paths_make_checker_tools_visible_in_the_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mounted: bool
+) -> None:
+    tools = tmp_path / "checker"
+    tools.mkdir()
+    (tools / "check.py").write_text("import pathlib\nassert pathlib.Path('done.txt').exists()\n")
+    command: dict[str, Any] = {"argv": ["/usr/bin/python3", "-I", str(tools / "check.py")]}
+    if mounted:
+        command["read_only_paths"] = [str(tools)]
+    service, workspace = _make_service(tmp_path, verification_commands={"check": command})
+    (workspace / "done.txt").write_text("x")
+
+    async def fake_run_agent(*_args: Any, **_kwargs: Any) -> AgentResult:
+        return AgentResult(text="done", agent_version="1.0", metrics={})
+
+    monkeypatch.setattr("frontierease.cli.run_agent", fake_run_agent)
+    res = await service.execute(
+        "delegate", {"agent": "coder", "workspace": str(workspace), "prompt": "p", "verify": {"command": "check"}}
+    )
+    assert res["verification"]["status"] == ("passed" if mounted else "failed")
+
+
+def test_read_only_paths_must_be_existing_directories(tmp_path: Path) -> None:
+    for bad in ("relative", "/", str(tmp_path / "missing")):
+        with pytest.raises(ValueError):
+            _make_service(tmp_path, verification_commands={"c": {"argv": ["/usr/bin/true"], "read_only_paths": [bad]}})
