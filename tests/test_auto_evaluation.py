@@ -42,6 +42,8 @@ async def test_completed_and_failed_delegations_are_recorded_once(tmp_path, monk
         outcome = next(outcomes)
         if isinstance(outcome, Exception):
             raise outcome
+        # Outlast the reported 5 ms queue wait so the execution span is non-empty on fast machines.
+        await asyncio.sleep(0.05)
         return outcome
 
     monkeypatch.setattr("frontierease.cli.run_agent", runner)
