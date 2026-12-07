@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-VERSION = "0.3.0rc6"
+VERSION = "0.3.0rc7"
 
 
 @dataclass(frozen=True)
