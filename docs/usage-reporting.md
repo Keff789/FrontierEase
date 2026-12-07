@@ -158,3 +158,15 @@ The caller did not delegate in either FrontierEase run, so the remaining differe
 larger instruction block. The earlier delegated run on this fixture cost about the same as direct work and took
 seven times as long. Relief therefore depends on large packages that self-hosted workers complete reliably; this
 fixture is below that threshold. Two pairs, one fixture: no general claim.
+
+### L fixture, second run after the threshold change
+
+| Arm | Wall (s) | Requests | Cache read | Cache write | Output | Client cost (USD) | Delegations |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| direct | 27.2 | 3 | 54,131 | 13,832 | 2,974 | 0.181 | 0 |
+| native parallel | 27.2 | 4 | 75,633 | 13,816 | 2,866 | 0.183 | 0 |
+| FrontierEase | 20.1 | 4 | 79,037 | 13,989 | 1,901 | 0.166 | 0 |
+
+All arms passed. Under the revised block the caller no longer delegated this fixture (about 300 lines written in
+one reply), so the earlier 211.5 s / 0.226 USD delegated run is not repeated. The three arms now differ only by
+run-to-run variation. This fixture cannot show relief; that needs a package large enough to span many caller turns.
