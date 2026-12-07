@@ -4,6 +4,10 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- OpenCode workers may use read-only search tools (grep, glob, list) and a todo list inside the workspace; shell, network and external paths stay denied.
+- Failed read-only tool calls no longer fail a cleanly finished OpenCode run; failed edits, writes, patches and shell calls stay fatal unless the same tool later succeeds on the same file.
+- The worker report contract asks for targeted edits and multi-part writes so single replies stay within output limits.
+- The delegation instruction block prefers self-hosted workers whose hint fits, with narrowly scoped packages.
 - Show the last 32 native CLI tool events in per-task diagnostics, including timeouts and cancellations, and add an opt-in private JSONL tool trace via `FRONTIEREASE_DEBUG_TRACE_DIR`.
 - Add server-side acceptance checks (`AppConfig.verification_commands`, `verify` argument on `delegate`/`delegate_async`/`delegate_blocking`) with bounded `output_tail`, optional single session-continuation repair attempt (`repair_attempts: 1`), `TaskMetrics` fields (`verification_status`, `verification_command`, `verification_ms`, `repair_attempts`), and `acceptance_tests`/`worker_self_correction` records in `usage/autoeval.py`.
 - Advertise enabled agents in the delegation tool schemas and show optional operator hints and recent production observations in worker discovery.

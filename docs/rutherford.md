@@ -71,7 +71,8 @@ Observed on the reference DeepSeek deployment (OpenCode 1.2.21, about 23 output 
 - Large packages exceed the agent timeout. A roughly 400-line, nine-file package hit the 1,200-second agent
   timeout twice: once with no edits, once with most edits written but not finished. Keep packages for slow
   endpoints to one module and a few hundred output tokens, or raise `timeout_seconds` deliberately.
-- Intermittent tool failures remain (`cli_failed` with source `tool_event`). Unrecovered tool errors stay fatal
+- OpenCode workers get read, grep, glob, list and a todo list, plus edit/write inside the workspace when `write` is set. Shell, network fetch, subagents and paths outside the workspace stay denied; run tests through operator `verification_commands`.
+- Intermittent tool failures remain (`cli_failed` with source `tool_event`). Failed read-only calls (read, grep, glob, list, unavailable tools) do not fail a run that ends cleanly; a failed edit, write, patch or shell call stays fatal unless a later call of the same tool on the same file succeeds. Unrecovered tool errors stay fatal
   and a successful retry leaves a `recovered` entry for the read-before-write guard in local diagnostics.
 - If a run times out, inspect its task ID with `python -m frontierease.telemetry diagnostics --task-id TASK_ID`.
   The report shows the last 32 tool events received per native CLI attempt. An optional private debug trace

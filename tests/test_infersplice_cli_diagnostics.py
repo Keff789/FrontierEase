@@ -23,7 +23,7 @@ from infersplice.errors import BackendError
 from infersplice.telemetry import TelemetryStore
 
 
-def _tool_event(tool: str, status: str, error: str | None = None) -> str:
+def _tool_event(tool: str, status: str, error: str | None = None, path: str = "private-path.txt") -> str:
     event = {
         "type": "tool_use",
         "part": {
@@ -31,7 +31,7 @@ def _tool_event(tool: str, status: str, error: str | None = None) -> str:
             "state": {
                 "status": status,
                 "error": error,
-                "input": {"filePath": "private-path.txt", "content": "private-input-value"},
+                "input": {"filePath": path, "content": "private-input-value"},
             },
         },
     }
@@ -229,7 +229,7 @@ def test_read_before_write_error_remains_visible_after_retry(tmp_path: Path, ret
     task = store.start_task(backend="opencode")
     stdout = _tool_event("write", "error", "You must read file before overwriting it")
     if hard_error:
-        stdout += _tool_event("write", "error", "Permission denied")
+        stdout += _tool_event("write", "error", "Permission denied", path="other-private-path.txt")
     if retry:
         stdout += _tool_event("write", "completed")
     stdout += '{"type":"text","part":{"text":"Done"}}\n{"type":"step_finish","part":{"reason":"stop"}}\n'
@@ -384,3 +384,26 @@ async def test_correct_artifact_and_happy_finish_do_not_erase_technical_tool_fai
     assert namespace["add"](2, 3) == 5
     assert namespace["add"](-2, 3) == 1
     assert observed.stop_reason == "tool_event"
+
+
+_CLEAN_END = '{"type":"text","part":{"text":"Done"}}\n{"type":"step_finish","part":{"reason":"stop"}}\n'
+
+
+@pytest.mark.parametrize("tool", ["read", "grep", "glob", "list", "invalid"])
+def test_failed_read_only_tool_does_not_fail_a_clean_run(tool: str) -> None:
+    stdout = _tool_event(tool, "error", "The user has specified a rule which prevents you from using this") + _CLEAN_END
+    assert cli._parse_cli_output(stdout, "opencode", 0).text == "Done"
+
+
+def test_failed_edit_stays_fatal_unless_the_same_file_is_edited_later() -> None:
+    failed = _tool_event("edit", "error", "oldString not found in content", path="a.py")
+    with pytest.raises(BackendError, match="^cli_failed$"):
+        cli._parse_cli_output(failed + _tool_event("edit", "completed", path="b.py") + _CLEAN_END, "opencode", 0)
+    recovered = failed + _tool_event("edit", "completed", path="a.py") + _CLEAN_END
+    assert cli._parse_cli_output(recovered, "opencode", 0).text == "Done"
+
+
+def test_read_only_tool_failure_still_fails_an_unclean_run() -> None:
+    stdout = _tool_event("grep", "error", "denied") + '{"type":"error","error":{"name":"x"}}\n' + _CLEAN_END
+    with pytest.raises(BackendError, match="^cli_failed$"):
+        cli._parse_cli_output(stdout, "opencode", 0)

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from .cli_diagnostics import CLIStreamCapture, observe_cli, tool_error_category
+from .cli_diagnostics import CLIStreamCapture, observe_cli
 from .cli_text import final_text
 from .errors import BackendError, CLIFailureSource
 from .relay import endpoint_relay as _endpoint_relay
@@ -325,6 +325,12 @@ def _opencode_config(model: ModelConfig, endpoint: ResolvedEndpoint, workspace: 
         "*": "deny",
         "read": {"*": "deny", str(workspace): "allow", str(workspace) + "/*": "allow"},
         "edit": edit_permission,
+        # Read-only search and planning tools; paths outside the workspace stay denied below and unmounted.
+        "grep": "allow",
+        "glob": "allow",
+        "list": "allow",
+        "todowrite": "allow",
+        "todoread": "allow",
         "external_directory": "deny",
         "bash": "deny",
         "task": "deny",
@@ -733,6 +739,15 @@ def _observed_cli_metrics(events: list[dict[str, Any]], backend: str, malformed:
     return _normalize_metrics(metadata, backend)
 
 
+_MUTATING_TOOLS = frozenset({"edit", "write", "patch", "multiedit", "apply_patch", "bash"})
+
+
+def _tool_target(raw_input: object) -> object:
+    if not isinstance(raw_input, dict):
+        return None
+    return next((raw_input[key] for key in ("filePath", "file_path", "path") if isinstance(raw_input.get(key), str)), None)
+
+
 def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: bool = False) -> AgentResult:
     """Classify native failures while retaining safe observed usage, never text."""
     events: list[dict[str, Any]] = []
@@ -740,8 +755,11 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
     tool_error = False
     error_event = False
     length_seen = False
-    guard_errors: set[str] = set()  # tools whose only error was OpenCode's read-before-write guard
-    hard_tool_error = False
+    # Unrecovered failures of mutating tools, keyed by tool and target file. A later successful call of the same
+    # tool on the same file (for example after OpenCode's read-before-write guard or an edit mismatch) recovers it.
+    # Failed read-only calls (read, grep, glob, list, unavailable tools) never change the workspace, so they do
+    # not fail a run that ends cleanly.
+    unrecovered: set[tuple[str, object]] = set()
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
@@ -759,15 +777,14 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             part = event.get("part")
             state = part.get("state") if isinstance(part, dict) else None
             tool = part.get("tool") if isinstance(part, dict) else None
+            raw_input = state.get("input") if isinstance(state, dict) else None
+            target = _tool_target(raw_input)
             if isinstance(state, dict) and state.get("status") == "error":
                 tool_error = True
-                error = state.get("error")
-                if isinstance(error, str) and tool_error_category(error) == "read_before_write" and isinstance(tool, str):
-                    guard_errors.add(tool)
-                else:
-                    hard_tool_error = True
+                if not isinstance(tool, str) or tool in _MUTATING_TOOLS:
+                    unrecovered.add((str(tool), target))
             elif isinstance(state, dict) and state.get("status") == "completed" and isinstance(tool, str):
-                guard_errors.discard(tool)  # the model recovered: read first, then wrote
+                unrecovered.discard((tool, target))
         if kind == "step_finish":
             part = event.get("part")
             if isinstance(part, dict) and part.get("reason") == "length":
@@ -810,8 +827,8 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             raise failure("opencode_invalid_session", "protocol")
     if length_seen and not clean_final:
         raise failure("output_limit", "protocol")
-    if tool_error and not hard_tool_error and not guard_errors and clean_final and not error_event:
-        tool_error = False  # recovered read-before-write guard, run ended cleanly
+    if tool_error and not unrecovered and clean_final and not error_event:
+        tool_error = False  # only read-only or recovered tool failures, run ended cleanly
     if error_event or tool_error or code:
         raise failure("cli_failed", source or "exit_status")
     if not answer:

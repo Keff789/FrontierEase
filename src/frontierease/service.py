@@ -129,7 +129,8 @@ _WORKER_REPORT_CONTRACT_BODY = (
     "CHANGED: files\n"
     "CHECKS: commands run and results, or none (no shell)\n"
     "OPEN: open issues or none\n"
-    "Do not repeat code."
+    "Do not repeat code. Change existing files with small targeted edits instead of rewriting them, and write "
+    "large new files in several parts, so no single reply exceeds your output limit."
 )
 WORKER_REPORT_CONTRACT_SUFFIX = "\n\n" + _WORKER_REPORT_CONTRACT_BODY
 

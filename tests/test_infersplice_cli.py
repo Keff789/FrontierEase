@@ -171,6 +171,10 @@ def test_opencode_policy_uses_one_provider_and_deny_by_default(tmp_path):
     assert config["permission"]["*"] == "deny"
     assert config["permission"]["edit"] == "deny"
     assert config["permission"]["bash"] == "deny"
+    # Search tools let workers find code without a shell; external paths and network stay denied.
+    assert {config["permission"][tool] for tool in ("grep", "glob", "list")} == {"allow"}
+    assert config["permission"]["external_directory"] == "deny"
+    assert "webfetch" not in config["permission"] and "websearch" not in config["permission"]
     assert config["enabled_providers"] == ["infersplice"]
     assert config["mcp"] == {}
     assert config["plugin"] == []
