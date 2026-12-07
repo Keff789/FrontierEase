@@ -140,3 +140,21 @@ nearly doubled cache reads, cost about a third more and took nine times longer. 
 as one package to one worker, so no parallel delegation happened; neither the native nor the FrontierEase arm
 used parallelism. One sample per arm supports no general claim. Delegation pays only when the delegated work is
 large relative to the coordination turns it costs.
+
+## Observed benchmark: M fixture after the delegation-threshold change (two pairs)
+
+Same isolated Claude Code setup and fixture as the first pair, with the revised instruction block (delegate only
+packages of roughly 300+ lines) and self-hosted workers advertised first. All four runs passed the hidden
+validator.
+
+| Run | Arm | Wall (s) | Requests | Cache read | Cache write | Output | Client cost (USD) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| r3 | direct | 57.9 | 5 | 110,492 | 18,118 | 7,213 | 0.311 |
+| r3 | FrontierEase | 62.4 | 5 | 116,213 | 19,693 | 7,437 | 0.330 |
+| r4 | direct | 50.6 | 5 | 114,126 | 17,893 | 6,190 | 0.290 |
+| r4 | FrontierEase | 53.2 | 5 | 119,152 | 19,241 | 6,350 | 0.305 |
+
+The caller did not delegate in either FrontierEase run, so the remaining difference (about 5% cost) is the
+larger instruction block. The earlier delegated run on this fixture cost about the same as direct work and took
+seven times as long. Relief therefore depends on large packages that self-hosted workers complete reliably; this
+fixture is below that threshold. Two pairs, one fixture: no general claim.
