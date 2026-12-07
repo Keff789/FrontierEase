@@ -170,3 +170,26 @@ fixture is below that threshold. Two pairs, one fixture: no general claim.
 All arms passed. Under the revised block the caller no longer delegated this fixture (about 300 lines written in
 one reply), so the earlier 211.5 s / 0.226 USD delegated run is not repeated. The three arms now differ only by
 run-to-run variation. This fixture cannot show relief; that needs a package large enough to span many caller turns.
+
+## Observed benchmark: XL fixture (seven dependent modules, tests and README)
+
+The XL fixture asks for a double-entry bookkeeping package: seven modules that build on each other, at least 30
+pytest tests and a README (about 1,400 lines in reference solutions). A hidden validator runs 14 checks, including
+the candidate's own test suite. A self-hosted DeepSeek worker alone passed 14/14 (23 min); a self-hosted Qwen worker
+alone passed 12/14 (13 min). Caller: Claude Code, same model and isolated profiles for every arm.
+
+| Run | Arm | Wall (s) | Requests | Cache read | Cache write | Output | Client cost (USD) | Checks |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| r1 | direct | 244.1 | 18 | 634,251 | 45,097 | 30,713 | 1.102 | 14/14 |
+| r1 | native parallel | 179.2 | 5 | 119,286 | 33,698 | 23,965 | 0.773 | 13/14 |
+| r1 | FrontierEase | 222.5 | 10 | 343,423 | 47,654 | 27,998 | 1.010 | 14/14 |
+| r2 | direct | 249.2 | 18 | 681,970 | 45,835 | 31,010 | 1.123 | 14/14 |
+| r2 | FrontierEase | 605.7 | 12 | 428,915 | 38,365 | 19,239 | 0.778 | 14/14 |
+
+- r1 FrontierEase: the caller planned to delegate tests and README to a self-hosted worker but was refused
+  (`external_denied`) and did the work itself. This led to operator approval (`external_approved`) and listed checks.
+- r2 FrontierEase: the caller implemented the modules, delegated the test suite to Qwen (724 lines, 79 tests,
+  server-side pytest passed) and wrote the README meanwhile. Against the mean of both direct runs: client cost -30%,
+  caller output -38%, cache reads -35%; wall time 2.4x. A first submission was refused for a non-allowed pytest flag
+  and cost one extra round trip.
+- One fixture, one delegated run: an observation, not a general claim. The caller still kept the core implementation.
