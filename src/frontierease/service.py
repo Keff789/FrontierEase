@@ -354,6 +354,23 @@ class Service:
             )
         return {"models": models}
 
+    def precheck_verification(self, args: dict[str, Any]) -> None:
+        """Reject an invalid verify request at submission, before a job is queued or a worker starts."""
+        if args.get("verify") is None:
+            return
+        agent = self.config.agents.get(str(args.get("agent")))
+        if agent is None or not agent.enabled:
+            raise BackendError("agent_unavailable")
+        workspace = cli.validate_workspace(str(args.get("workspace")), tuple(Path(p) for p in self.config.workspaces))
+        validate_verification(args["verify"], self.config, workspace, agent)
+
+    def verification_rules(self) -> dict[str, Any]:
+        """What callers may pass per configured check; argv and paths stay private."""
+        return {
+            key: {"allow_args": command.allow_args, "allowed_flags": list(command.allowed_flags)}
+            for key, command in sorted(self.config.verification_commands.items())
+        }
+
     def list_agents(self) -> dict[str, Any]:
         from .acp_runtime import discover_local_acp
 

@@ -15,6 +15,7 @@ import pytest
 
 from frontierease.cli import AgentResult
 from frontierease.config import AppConfig
+from frontierease.errors import BackendError
 from frontierease.jobs import JobManager
 from frontierease.mcp_server import _make_tools, make_server
 from frontierease.service import OperationArguments, Service
@@ -395,3 +396,17 @@ def test_read_only_paths_must_be_existing_directories(tmp_path: Path) -> None:
     for bad in ("relative", "/", str(tmp_path / "missing")):
         with pytest.raises(ValueError):
             _make_service(tmp_path, verification_commands={"c": {"argv": ["/usr/bin/true"], "read_only_paths": [bad]}})
+
+
+def test_precheck_rejects_bad_verify_before_submission_and_explains_rules(tmp_path: Path) -> None:
+    service, workspace = _make_service(
+        tmp_path,
+        verification_commands={"pytest": {"argv": ["/usr/bin/true"], "allow_args": True, "allowed_flags": ["-q"]}},
+    )
+    base = {"agent": "coder", "workspace": str(workspace), "prompt": "p"}
+    service.precheck_verification(base)  # no verify: nothing to check
+    service.precheck_verification({**base, "verify": {"command": "pytest", "args": ["-q", "tests"]}})
+    for bad in ({"command": "pytest", "args": ["-x"]}, {"command": "missing"}):
+        with pytest.raises(BackendError, match="^invalid_verification$"):
+            service.precheck_verification({**base, "verify": bad})
+    assert service.verification_rules() == {"pytest": {"allow_args": True, "allowed_flags": ["-q"]}}

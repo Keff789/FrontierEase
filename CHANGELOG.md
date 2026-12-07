@@ -4,6 +4,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Reject an invalid `verify` request at submission with the allowed arguments per check (`verify_rules`).
+- Instructions: split large work into whole modules with their tests and hand them to self-hosted workers in parallel.
 - Add `external_approved` for external agents the operator approved for workspace data; callers need no `allow_external`, `confidential` still blocks.
 - Offer `verify` only when checks are configured and list their IDs as an enum; add `read_only_paths` to mount checker tools such as a pytest virtualenv.
 - Instruction block and MCP instructions: plan packages before writing code, start them with `delegate_async` and work in parallel.

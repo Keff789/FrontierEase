@@ -257,8 +257,9 @@ INSTRUCTIONS = (
     "Delegate only large coherent packages with scope and an acceptance check; do small and medium changes yourself. "
     "Choose workers by the hints and observations in the delegate description. Use list_agents only if needed. "
     "Honor data policy: allow_external only for non-confidential workspaces, not needed for operator-approved agents. "
-    "Never delegate to a worker using your own client or subscription. Plan packages before writing code, start them "
-    "with delegate_async, work in parallel, then call wait_jobs once (delegate_blocking if nothing else is left); "
+    "Never delegate to a worker using your own client or subscription. Before writing code, split large work into "
+    "whole modules with their tests, start them with delegate_async, integrate meanwhile, then wait_jobs once "
+    "(delegate_blocking if nothing else is left); "
     "never poll. Verify with one deterministic check (verify, if offered) and the diff, read files only where a check "
     "fails, never redo the worker's work; no recursive delegation or uncontrolled retries. Workers may have no shell. "
     "After substantial delegated work call review_task once. Unknown usage stays unknown."
@@ -318,6 +319,9 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
             elif name == "report_issue":
                 result = service.report_issue(cast(IssueArguments, arguments))
             elif name in {"delegate_async", "delegate_blocking"}:
+                precheck = getattr(service, "precheck_verification", None)
+                if precheck is not None:
+                    precheck(arguments)
                 operation_arguments = arguments.copy()
                 request_id = operation_arguments.pop("request_id", None)
                 wait_timeout = operation_arguments.pop("wait_timeout_seconds", None)
@@ -344,6 +348,8 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
             raise
         except BackendError as exc:
             result = {"ok": False, "error": {"code": exc.code}}
+            if exc.code == "invalid_verification" and name in _DELEGATION_TOOLS:
+                result["error"]["verify_rules"] = service.verification_rules()
         except Exception:
             result = {"ok": False, "error": {"code": "internal_error"}}
         return CallToolResult(
