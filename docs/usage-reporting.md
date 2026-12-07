@@ -189,6 +189,8 @@ alone passed 12/14 (13 min). Caller: Claude Code, same model and isolated profil
 | r4 | FrontierEase (module guidance) | 2384.8 | 14 | 591,606 | 53,275 | 24,891 | 1.042 | 14/14 |
 | r5 | FrontierEase (rc8) | 204.6 | 12 | 422,639 | 42,538 | 26,415 | 0.953 | 14/14 |
 | r6 | FrontierEase (rc8) | 1603.3 | 12 | 437,751 | 45,768 | 21,993 | 0.894 | 14/14 |
+| r7 | FrontierEase (rc9) | 568.3 | 11 | 395,610 | 42,760 | 22,536 | 0.872 | 14/14 |
+| r8 | FrontierEase (rc9) | 981.1 | 11 | 395,011 | 45,899 | 18,975 | 0.826 | 14/14 |
 
 - r1 FrontierEase: the caller planned to delegate tests and README to a self-hosted worker but was refused
   (`external_denied`) and did the work itself. This led to operator approval (`external_approved`) and listed checks.
@@ -205,5 +207,9 @@ alone passed 12/14 (13 min). Caller: Claude Code, same model and isolated profil
 - r6 (rc8): DeepSeek delivered 504 lines in 7 files in 145 s, Qwen 603 lines in 6 files in 24.7 min, both with
   server-side pytest passed and no repair. Against direct: client cost -20%, caller output -29%; wall time 6.5x,
   dominated by the slow Qwen job.
-- Delegation is not deterministic: with the same instructions the caller tried to delegate in 5 of 6 FrontierEase runs. The caller still
+- r7/r8 (rc9: declared paths, Qwen with low reasoning effort): r7 delegated one package to Qwen (384 lines,
+  462 s, verify passed); r8 ran DeepSeek (204 lines, 131 s, verify passed) and Qwen (1,026 lines in 8 files, 861 s)
+  concurrently in one workspace with no queue wait. Against direct: client cost -22% and -26%, caller output -27%
+  and -39%; wall time 2.3x and 4.0x.
+- Delegation is not deterministic: with the same instructions the caller tried to delegate in 7 of 8 FrontierEase runs. The caller still
   kept shared interfaces and integration. Observations on one fixture, not a general claim.
