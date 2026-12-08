@@ -191,6 +191,9 @@ alone passed 12/14 (13 min). Caller: Claude Code, same model and isolated profil
 | r6 | FrontierEase (rc8) | 1603.3 | 12 | 437,751 | 45,768 | 21,993 | 0.894 | 14/14 |
 | r7 | FrontierEase (rc9) | 568.3 | 11 | 395,610 | 42,760 | 22,536 | 0.872 | 14/14 |
 | r8 | FrontierEase (rc9) | 981.1 | 11 | 395,011 | 45,899 | 18,975 | 0.826 | 14/14 |
+| r3 | direct (rebuilt DeepSeek day) | 304.9 | 9 | 357,108 | 55,614 | 39,830 | 1.313 | 14/14 |
+| r9 | FrontierEase (0.3.0) | 802.0 | 14 | 485,916 | 41,866 | 17,637 | 0.785 | 14/14 |
+| r10 | FrontierEase (0.3.0) | 650.3 | 14 | 520,336 | 49,577 | 20,018 | 0.901 | 14/14 |
 
 - r1 FrontierEase: the caller planned to delegate tests and README to a self-hosted worker but was refused
   (`external_denied`) and did the work itself. This led to operator approval (`external_approved`) and listed checks.
@@ -211,5 +214,10 @@ alone passed 12/14 (13 min). Caller: Claude Code, same model and isolated profil
   462 s, verify passed); r8 ran DeepSeek (204 lines, 131 s, verify passed) and Qwen (1,026 lines in 8 files, 861 s)
   concurrently in one workspace with no queue wait. Against direct: client cost -22% and -26%, caller output -27%
   and -39%; wall time 2.3x and 4.0x.
-- Delegation is not deterministic: with the same instructions the caller tried to delegate in 7 of 8 FrontierEase runs. The caller still
+- After the DeepSeek endpoint was rebuilt (0.3.0, same day): self-hosted workers alone on the whole fixture: Qwen
+  443 s and 589 s, 13/14 both (fx module); DeepSeek 1124 s 14/14 and one run that stopped at the output limit in a
+  single step without writing files. In r9/r10 the caller split the package between DeepSeek (682 and 542 lines,
+  715 s and 548 s, verify passed) and Qwen (457 and 534 lines, 191 s and 505 s) running concurrently. Against the
+  mean of the three direct runs (266 s, 1.18 USD): client cost -33% and -24%, wall time 3.0x and 2.4x.
+- Delegation is not deterministic: with the same instructions the caller tried to delegate in 9 of 10 FrontierEase runs. The caller still
   kept shared interfaces and integration. Observations on one fixture, not a general claim.
