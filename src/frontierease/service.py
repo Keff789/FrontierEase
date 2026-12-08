@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Required, TypedDict
+from typing import Any, Required, TypedDict, cast
 
 from pydantic import ValidationError
 
@@ -48,7 +48,12 @@ from .feedback import (
 )
 from .scheduler import SharedScheduler
 from .telemetry import TaskMetrics, TaskMetricsValues, TelemetryStore
-from .verification import build_repair_prompt, run_verification, validate_verification
+from .verification import (
+    build_repair_prompt,
+    run_verification,
+    supports_session_continuation,
+    validate_verification,
+)
 from .worker_cleanup import Cleanup, current_cleanup, watch_workers
 from .workspace_changes import diff as diff_workspace_changes
 from .workspace_changes import snapshot as snapshot_workspace
@@ -70,6 +75,27 @@ class OperationArguments(TypedDict, total=False):
     stream: bool
     verify: dict[str, Any]
     paths: list[str]
+    difficulty: str
+    fallback_agent: str
+
+
+AUTO_AGENT = "auto"
+OUTPUT_LIMIT_CONTINUATION = (
+    "Your previous reply stopped at the output limit. Continue the same task from where you stopped: do not repeat "
+    "finished work, and write remaining or long files in several smaller parts with separate edit or write calls."
+)
+_FALLBACK_PREFIX = (
+    "A previous worker attempted this task in this workspace and {outcome}. Files may already be partly written. "
+    "Inspect the current state first, then complete and fix the task.\n\n"
+)
+# Refusals before a worker ran say nothing about the worker; another worker would be refused the same way.
+_NO_FALLBACK = frozenset(
+    {
+        "external_denied", "workspace_denied", "permission_denied", "model_not_allowed", "agent_unavailable",
+        "invalid_verification", "invalid_paths", "prompt_too_large", "recursive_delegation", "service_closed",
+        "task_not_allowed", "model_required", "unknown_session_handle",
+    }
+)
 
 
 MAX_DECLARED_PATHS = 64
@@ -208,6 +234,9 @@ class Service:
         self._owner_id = secrets.token_hex(32)
         self._active: Counter[str | tuple[str, str]] = Counter()
         self._workspaces: list[tuple[tuple[Path, ...], bool]] = []
+        # Delegations running in this process per agent; agent="auto" routes to a free pool member.
+        self._route_load: Counter[str] = Counter()
+        self._route_changed: asyncio.Condition | None = None
         self._sessions: OrderedDict[str, _Continuation] = OrderedDict()
         self._native_states: dict[Path, Cleanup] = {}
         self._native_inflight: set[Path] = set()
@@ -387,11 +416,22 @@ class Service:
         """Reject an invalid verify request at submission, before a job is queued or a worker starts."""
         if args.get("verify") is None:
             return
-        agent = self.config.agents.get(str(args.get("agent")))
-        if agent is None or not agent.enabled:
-            raise BackendError("agent_unavailable")
+        keys = [str(args.get("agent"))]
+        if keys[0] == AUTO_AGENT:
+            # Any pool member may run the package, so the check must suit all of them.
+            keys = self.routing_pool(
+                str(args.get("difficulty", "normal")),
+                confidential=bool(args.get("confidential", False)),
+                allow_external=bool(args.get("allow_external", False)),
+            )
+        if isinstance(args.get("fallback_agent"), str):
+            keys.append(args["fallback_agent"])
         workspace = cli.validate_workspace(str(args.get("workspace")), tuple(Path(p) for p in self.config.workspaces))
-        validate_verification(args["verify"], self.config, workspace, agent)
+        for key in keys or [""]:
+            agent = self.config.agents.get(key)
+            if agent is None or not agent.enabled:
+                raise BackendError("agent_unavailable")
+            validate_verification(args["verify"], self.config, workspace, agent)
 
     def precheck_paths(self, args: dict[str, Any]) -> None:
         """Reject invalid declared paths at submission, before a job is queued."""
@@ -574,12 +614,129 @@ class Service:
             raise BackendError("unknown_operation")
         if self._closed:
             raise BackendError("service_closed")
+        if operation == "delegate":
+            return await self._execute_routed(arguments)
+        return await self._execute_once(operation, arguments)
+
+    async def _execute_once(self, operation: str, arguments: OperationArguments) -> dict[str, Any]:
         token = _queue_observations.set([] if self._scheduler is not None else None)
         try:
             with capture_timeouts() as diagnostics:
                 return await self._execute(operation, arguments, diagnostics)
         finally:
             _queue_observations.reset(token)
+
+    def routing_pool(self, difficulty: str = "normal", *, confidential: bool = False, allow_external: bool = False,
+                     exclude: tuple[str, ...] = ()) -> list[str]:
+        """Agents that agent="auto" may use for a package of this difficulty."""
+        return [
+            key
+            for key, agent in self.config.agents.items()
+            if agent.enabled
+            and agent.routing != "off"
+            and "delegate" in agent.allowed_tasks
+            and (difficulty != "hard" or agent.routing == "strong")
+            and (agent.locality == "local" or (not confidential and (allow_external or agent.external_approved)))
+            and key not in exclude
+        ]
+
+    def _route_score(self, key: str, difficulty: str) -> tuple[int, float]:
+        agent = self.config.agents[key]
+        observed = self.agent_observations.get().get(key) if self.config.agents else None
+        rate = observed.get("median_lines_per_min") if observed else None
+        # Normal packages go to standard workers first so strong workers stay free for hard ones and fallbacks.
+        tier = 1 if difficulty == "hard" or agent.routing == "standard" else 0
+        return (tier, float(rate or 0.0))
+
+    def _condition(self) -> asyncio.Condition:
+        if self._route_changed is None:
+            self._route_changed = asyncio.Condition()
+        return self._route_changed
+
+    async def _claim_route(self, candidates: list[str], difficulty: str) -> str:
+        """Wait for the first free slot among candidates; the fastest free worker wins (work stealing)."""
+        condition = self._condition()
+        async with condition:
+            while True:
+                free = [key for key in candidates if self._route_load[key] < self.config.agents[key].max_parallel]
+                if free:
+                    choice = max(free, key=lambda key: self._route_score(key, difficulty))
+                    self._route_load[choice] += 1
+                    return choice
+                await condition.wait()
+
+    async def _release_route(self, key: str) -> None:
+        condition = self._condition()
+        async with condition:
+            self._route_load[key] -= 1
+            condition.notify_all()
+
+    async def _run_tracked(self, key: str, args: OperationArguments, claimed: bool) -> dict[str, Any]:
+        if not claimed:
+            condition = self._condition()
+            async with condition:
+                self._route_load[key] += 1
+        try:
+            return await self._execute_once("delegate", {**args, "agent": key})
+        finally:
+            await self._release_route(key)
+
+    async def _execute_routed(self, arguments: OperationArguments) -> dict[str, Any]:
+        args = cast(OperationArguments, {k: v for k, v in arguments.items() if k not in {"difficulty", "fallback_agent"}})
+        difficulty = str(arguments.get("difficulty", "normal"))
+        fallback = arguments.get("fallback_agent")
+        requested = args.get("agent")
+        confidential = bool(args.get("confidential", False))
+        allow_external = bool(args.get("allow_external", False))
+        auto = requested == AUTO_AGENT
+        if auto:
+            if args.get("session_handle") is not None or args.get("model") is not None:
+                return await self._execute_once("delegate", args)  # recorded as agent_unavailable
+            candidates = self.routing_pool(difficulty, confidential=confidential, allow_external=allow_external)
+            if not candidates:
+                return await self._execute_once("delegate", args)  # recorded as agent_unavailable
+            key = await self._claim_route(candidates, difficulty)
+            first = await self._run_tracked(key, args, claimed=True)
+        elif isinstance(requested, str) and requested in self.config.agents:
+            key = requested
+            first = await self._run_tracked(key, args, claimed=False)
+        else:
+            return await self._execute_once("delegate", args)
+        if auto:
+            first["routed_agent"] = key
+        error = first.get("error", {}).get("code") if not first.get("ok") else None
+        verification = first.get("verification")
+        failed_check = isinstance(verification, dict) and verification.get("status") == "failed"
+        if (first.get("ok") and not failed_check) or error in _NO_FALLBACK:
+            return first
+        target: str | None = None
+        if isinstance(fallback, str) and fallback in self.config.agents and fallback != key:
+            target = fallback
+            claimed = False
+        elif auto and self.config.agents[key].routing == "standard":
+            strong = self.routing_pool(
+                "hard", confidential=confidential, allow_external=allow_external, exclude=(key,)
+            )
+            if strong:
+                target = await self._claim_route(strong, "hard")
+                claimed = True
+        if target is None:
+            return first
+        outcome = f"failed with {error}" if error else "its acceptance check failed"
+        if failed_check and isinstance(verification, dict) and verification.get("output_tail"):
+            outcome += " with this output:\n" + str(verification["output_tail"])[-1500:]
+        second_args = cast(
+            OperationArguments,
+            {**args, "prompt": _FALLBACK_PREFIX.format(outcome=outcome) + args["prompt"]},
+        )
+        second_args.pop("session_handle", None)
+        second_args.pop("model", None)
+        second = await self._run_tracked(target, second_args, claimed=claimed)
+        second["fallback_from"] = {"agent": key, "task_id": first.get("task_id"), "error": error,
+                                   "verification": verification.get("status") if isinstance(verification, dict) else None}
+        if auto:
+            second["routed_agent"] = target
+        return second
 
     async def _execute(
         self, operation: str, arguments: OperationArguments, diagnostics: TimeoutCapture
@@ -862,7 +1019,24 @@ class Service:
                 return worker_result
 
             try:
-                result = await _invoke_worker(prompt, resume_session_id)
+                try:
+                    result = await _invoke_worker(prompt, resume_session_id)
+                except BackendError as exc:
+                    # One automatic continuation when a reply was cut at the output limit; the session keeps the
+                    # work done so far, so the worker writes the rest in smaller parts.
+                    if exc.code != "output_limit" or exc.session_id is None or not supports_session_continuation(
+                        agent
+                    ):
+                        raise
+                    cut_metrics = (
+                        {k: v for k, v in asdict(exc.metrics).items() if v is not None} if exc.metrics else {}
+                    )
+                    continued = await _invoke_worker(
+                        _with_report_contract(OUTPUT_LIMIT_CONTINUATION, enabled=contract_enabled), exc.session_id
+                    )
+                    result = replace(
+                        continued, metrics=_merge_agent_metrics(cast(TaskMetricsValues, cut_metrics), continued.metrics)
+                    )
                 handle = self._remember_session(
                     result.session_id, args, agent, model, data_directory=data_directory, scope=scope
                 )

@@ -67,7 +67,15 @@ def test_native_continuation_configuration_is_opt_in_and_backend_scoped():
         AgentConfig(backend="codex", opencode_session_continuation=True)
 
 
-@pytest.mark.parametrize("corruption", ["missing", "malformed", "mismatch", "unfinished", "part", "invalid"])
+def test_session_cut_at_output_limit_is_reported_as_resumable_output_limit():
+    events = native_events()
+    events[1]["part"]["reason"] = "length"
+    with pytest.raises(BackendError, match="output_limit") as raised:
+        cli._parse_cli_output("\n".join(json.dumps(event) for event in events), "opencode", 0, capture_session=True)
+    assert raised.value.session_id == events[1]["sessionID"]
+
+
+@pytest.mark.parametrize("corruption", ["missing", "malformed", "mismatch", "part", "invalid"])
 def test_only_consistent_completed_native_session_ids_are_trusted(corruption):
     events = native_events()
     if corruption == "missing":
@@ -76,8 +84,6 @@ def test_only_consistent_completed_native_session_ids_are_trusted(corruption):
         events[1]["sessionID"] = "ses_untrusted/../raw"
     elif corruption == "mismatch":
         events[0]["sessionID"] = OTHER_SESSION
-    elif corruption == "unfinished":
-        events[1]["part"]["reason"] = "length"
     elif corruption == "part":
         events[1]["part"]["sessionID"] = OTHER_SESSION
     else:

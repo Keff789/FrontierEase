@@ -121,6 +121,7 @@ def test_observations_filter_origin_age_and_agent_and_cache_missing_data(
         "accepted": "1/2",
         "median_duration_s": 8.0,
         "median_output_tokens_per_s": 20.0,
+        "median_lines_per_min": None,
         "timeouts": 1,
         "basis": "observed, descriptive",
     }
@@ -149,3 +150,74 @@ async def test_delegation_links_observations_to_agent_id(tmp_path: Path, monkeyp
     assert service.review_task({"task_id": response["task_id"], "caller_evaluation": "accepted"})["ok"]
     observed = service.list_agents()["agents"][0]["observed"]
     assert observed["technical_success"] == observed["accepted"] == "1/1"
+
+
+def test_median_lines_per_min(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [100.0]
+    monkeypatch.setattr(agent_observations, "monotonic", lambda: clock[0])
+    config = AppConfig(agents={"first": AgentConfig(backend="codex")})
+    telemetry = TelemetryStore(tmp_path / "telemetry.sqlite3")
+    service = Service(config, telemetry)
+    store = EvaluationStore(tmp_path / "usage.sqlite3")
+
+    def add(
+        agent_id: str,
+        status: str,
+        duration_ms: float,
+        *,
+        metrics: TaskMetrics | None = None,
+    ) -> None:
+        task = telemetry.start_task(backend="codex", model="shared-model", agent_id=agent_id)
+        telemetry.finish_task(task.task_id, status=status, metrics=metrics)
+        ended = datetime.now(timezone.utc)
+        with closing(sqlite3.connect(telemetry.path)) as db, db:
+            db.execute(
+                "UPDATE tasks SET duration_ms=?, ended_at=? WHERE task_id=?",
+                (duration_ms, ended.isoformat(), task.task_id),
+            )
+        store.add_workflow(WorkflowRecord(workflow_id=task.task_id, arm=None))
+        store.add_disposition(
+            ResultDisposition(task_id=task.task_id, workflow_id=task.task_id, disposition="accepted")
+        )
+
+    add("first", "completed", 120000, metrics=TaskMetrics(lines_added=200))
+    add("first", "completed", 60000, metrics=TaskMetrics(lines_added=120))
+    add("first", "failed", 60000, metrics=TaskMetrics(lines_added=300))
+    add("first", "completed", 90000, metrics=TaskMetrics(lines_added=0))
+    add("first", "completed", 90000)
+
+    listing = {agent["id"]: agent for agent in service.list_agents()["agents"]}
+    assert listing["first"]["observed"]["median_lines_per_min"] == 110.0
+
+
+def test_delegate_description_shows_lines_per_min() -> None:
+    from frontierease.agent_observations import AgentObservation
+    from frontierease.mcp_server import _delegate_description
+
+    agents = {"worker": AgentConfig(backend="codex")}
+    obs_with_lpm = AgentObservation(
+        n=5,
+        technical_success="4/5",
+        accepted="3/4",
+        median_duration_s=10.0,
+        median_output_tokens_per_s=15.0,
+        median_lines_per_min=42.0,
+        timeouts=0,
+        basis="observed, descriptive",
+    )
+    obs_without_lpm = AgentObservation(
+        n=5,
+        technical_success="4/5",
+        accepted="3/4",
+        median_duration_s=10.0,
+        median_output_tokens_per_s=15.0,
+        median_lines_per_min=None,
+        timeouts=0,
+        basis="observed, descriptive",
+    )
+    desc = _delegate_description("Run.", agents, {"worker": obs_with_lpm})
+    assert "~42 lines/min" in desc
+    assert "Median" not in desc
+    desc = _delegate_description("Run.", agents, {"worker": obs_without_lpm})
+    assert "Median 10 s" in desc
+    assert "lines/min" not in desc

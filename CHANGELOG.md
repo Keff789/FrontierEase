@@ -4,6 +4,12 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Automatic routing: `agent: "auto"` queues a package to the first free worker of the operator's pool (`AgentConfig.routing`: `standard` or `strong`), so many small packages balance across workers; `difficulty: "hard"` uses only strong workers.
+- Fallback: a package that fails or fails its check on a standard worker is retried once on a strong worker (or on an explicit `fallback_agent`) with the previous outcome in the prompt; refusals before a worker ran are not retried.
+- A reply cut at the output limit is reported as `output_limit` (previously `opencode_invalid_session` for native sessions) and continued once in the same session.
+- Worker discovery shows measured lines per minute.
+- The shared scheduler adopts a changed resource capacity once no ticket uses that resource.
+
 ## [0.3.0] - 2026-12-07
 
 - Write packages may declare `paths` (workspace-relative files or directories). Packages with disjoint paths run concurrently in one workspace; results list only in-scope changes and name others in `outside_paths`.

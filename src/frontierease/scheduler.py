@@ -463,7 +463,19 @@ class SharedScheduler:
             for key, capacity in values.items():
                 current = db.execute("SELECT capacity FROM resources WHERE resource_key = ?", (key,)).fetchone()
                 if current is not None and current[0] != capacity:
-                    raise BackendError("scheduler_capacity_mismatch")
+                    # Operators may raise capacity after config changes, but an active
+                    # grant or waiter must never see its limit change under it. Adopt
+                    # the new capacity only when no queued, granted or quarantined
+                    # ticket currently references this resource key.
+                    active = db.execute(
+                        "SELECT 1 FROM ticket_resources JOIN tickets USING(ticket_id) "
+                        "WHERE resource_key = ? AND tickets.state IN ('queued', 'granted', 'quarantined')",
+                        (key,),
+                    ).fetchone()
+                    if active is not None:
+                        raise BackendError("scheduler_capacity_mismatch")
+                    db.execute("UPDATE resources SET capacity = ? WHERE resource_key = ?", (capacity, key))
+                    continue
                 db.execute("INSERT OR IGNORE INTO resources VALUES (?, ?)", (key, capacity))
             db.execute(
                 "INSERT INTO tickets(ticket_id, generation, owner_id, state, workspace, write_access, deadline_ns, paths) "
