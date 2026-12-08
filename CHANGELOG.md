@@ -4,6 +4,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 - Automatic routing: `agent: "auto"` queues a package to the first free worker of the operator's pool (`AgentConfig.routing`: `standard` or `strong`), so many small packages balance across workers; `difficulty: "hard"` uses only strong workers.
 - Fallback: a package that fails or fails its check on a standard worker is retried once on a strong worker (or on an explicit `fallback_agent`) with the previous outcome in the prompt; refusals before a worker ran are not retried.
 - A reply cut at the output limit is reported as `output_limit` (previously `opencode_invalid_session` for native sessions) and continued once in the same session.
