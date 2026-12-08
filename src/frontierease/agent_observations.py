@@ -38,6 +38,7 @@ class AgentObservation(TypedDict):
     accepted: str | None
     median_duration_s: float | None
     median_output_tokens_per_s: float | None
+    median_lines_per_min: float | None
     timeouts: int
     basis: Literal["observed, descriptive"]
 
@@ -49,13 +50,21 @@ def _read_only_uri(path: Path) -> str:
 def _summarize(rows: list[sqlite3.Row]) -> AgentObservation:
     durations = [row["duration_ms"] / 1000 for row in rows if row["duration_ms"] is not None]
     rates = []
+    lines_per_min = []
     for row in rows:
         try:
-            rate = TaskMetrics(**json.loads(row["metrics_json"])).output_tokens_per_second
+            metrics = TaskMetrics(**json.loads(row["metrics_json"]))
         except (ValueError, TypeError):
             continue
-        if rate is not None:
-            rates.append(rate)
+        if metrics.output_tokens_per_second is not None:
+            rates.append(metrics.output_tokens_per_second)
+        if (
+            row["status"] == "completed"
+            and row["duration_ms"]
+            and metrics.lines_added
+            and metrics.lines_added > 0
+        ):
+            lines_per_min.append(metrics.lines_added / (row["duration_ms"] / 60000))
     reviewed = sum(row["disposition"] in _REVIEWED for row in rows)
     accepted = sum(row["disposition"] == "accepted" for row in rows)
     completed = sum(row["status"] == "completed" for row in rows)
@@ -65,6 +74,7 @@ def _summarize(rows: list[sqlite3.Row]) -> AgentObservation:
         "accepted": f"{accepted}/{reviewed}" if reviewed else None,
         "median_duration_s": median(durations) if durations else None,
         "median_output_tokens_per_s": median(rates) if rates else None,
+        "median_lines_per_min": median(lines_per_min) if lines_per_min else None,
         "timeouts": sum(row["status"] == "timed_out" for row in rows),
         "basis": "observed, descriptive",
     }

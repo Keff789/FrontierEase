@@ -804,9 +804,13 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
     metrics = _observed_cli_metrics(events, backend, malformed)
     version = SUPPORTED_CODEX_VERSION if backend == "codex" else SUPPORTED_OPENCODE_VERSION
 
-    def failure(error_code: str, classification: CLIFailureSource) -> BackendError:
+    def failure(error_code: str, classification: CLIFailureSource, session: str | None = None) -> BackendError:
         return BackendError(
-            error_code, metrics=TaskMetrics(**metrics), failure_source=classification, agent_version=version
+            error_code,
+            metrics=TaskMetrics(**metrics),
+            failure_source=classification,
+            agent_version=version,
+            session_id=session,
         )
 
     try:
@@ -818,6 +822,17 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
     final_reason = final_part.get("reason") if isinstance(final_part, dict) else None
     clean_final = code == 0 and bool(answer) and final_reason == "stop"
     session_id = None
+    if length_seen and not clean_final:
+        # Checked before the session-shape checks: a step cut at the output limit never ends with "stop", which
+        # previously surfaced as opencode_invalid_session. Pass a well-formed session on so it can be resumed.
+        candidate = finished[-1].get("sessionID") if finished else None
+        resumable = (
+            capture_session
+            and not malformed
+            and isinstance(candidate, str)
+            and OPENCODE_SESSION_ID.fullmatch(candidate) is not None
+        )
+        raise failure("output_limit", "protocol", candidate if resumable else None)
     if capture_session:
         final = finished[-1] if finished else {}
         session_id = final.get("sessionID")
@@ -836,8 +851,6 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             )
         ):
             raise failure("opencode_invalid_session", "protocol")
-    if length_seen and not clean_final:
-        raise failure("output_limit", "protocol")
     if tool_error and not unrecovered and clean_final and not error_event:
         tool_error = False  # only read-only or recovered tool failures, run ended cleanly
     if error_event or tool_error or code:

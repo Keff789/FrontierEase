@@ -19,6 +19,7 @@ class BackendError(Exception):
         metrics: TaskMetrics | None = None,
         failure_source: CLIFailureSource | None = None,
         agent_version: str | None = None,
+        session_id: str | None = None,
     ) -> None:
         if metrics is not None:
             from .telemetry import TaskMetrics
@@ -38,4 +39,6 @@ class BackendError(Exception):
         self.metrics = metrics
         self.failure_source = failure_source
         self.agent_version = agent_version
+        # Continuable native session, set only for failures a resumed session can finish (output_limit).
+        self.session_id = session_id
         super().__init__(self.code)

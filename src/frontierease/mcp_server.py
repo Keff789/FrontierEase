@@ -97,9 +97,24 @@ _REVIEW_ENUM_DIMENSIONS: tuple[FeedbackDimension, ...] = (
 _REVIEW_COUNT_DIMENSIONS = ("retries", "rework")
 
 
-def _make_tools(agent_ids: list[str], verification_ids: list[str] | None = None) -> list[Tool]:
-    agent = {**IDENTIFIER, "enum": agent_ids} if agent_ids else IDENTIFIER.copy()
+def _make_tools(
+    agent_ids: list[str], verification_ids: list[str] | None = None, *, routing: bool = False
+) -> list[Tool]:
+    agent = {**IDENTIFIER, "enum": agent_ids + (["auto"] if routing else [])} if agent_ids else IDENTIFIER.copy()
     delegate_properties: dict[str, Any] = {"agent": agent, **DELEGATE_PROPERTIES}
+    if agent_ids:
+        delegate_properties["fallback_agent"] = {
+            **IDENTIFIER,
+            "enum": agent_ids,
+            "description": "Run the package once more on this agent if it fails or its check fails.",
+        }
+    if routing:
+        delegate_properties["difficulty"] = {
+            "type": "string",
+            "enum": ["normal", "hard"],
+            "default": "normal",
+            "description": "With agent auto: hard packages go only to strong workers.",
+        }
     if verification_ids:
         # Only operator-configured checks exist; listing them keeps callers from guessing command names.
         verify_properties = dict(cast("dict[str, Any]", VERIFY_SCHEMA["properties"]))
@@ -247,9 +262,13 @@ def _delegate_description(
         observation = observed.get(key)
         if observation is not None:
             short = f"ok {observation['technical_success']}"
-            duration = observation["median_duration_s"]
-            if duration is not None:
-                short += f", Median {duration:.0f} s"
+            lpm = observation.get("median_lines_per_min")
+            if lpm is not None:
+                short += f", ~{lpm:.0f} lines/min"
+            else:
+                duration = observation["median_duration_s"]
+                if duration is not None:
+                    short += f", Median {duration:.0f} s"
             details.append(short)
         if agent.external_approved and agent.locality != "local":
             details.append("operator-approved")
@@ -264,10 +283,10 @@ def _delegate_description(
 INSTRUCTIONS = (
     "Delegate only large coherent packages with scope and an acceptance check; do small or medium changes yourself. "
     "Choose workers by hints and observations in the delegate description. Use list_agents only if needed. "
-    "Data policy: allow_external only for non-confidential workspaces, not needed for operator-approved agents. "
+    "Data policy: allow_external only for non-confidential workspaces; operator-approved agents need none. "
     "Never delegate to a worker using your own client or subscription. Before coding, split large work into "
-    "whole modules with their tests, start them with delegate_async (declare paths to run them "
-    "concurrently), integrate meanwhile, then wait_jobs once "
+    "whole modules with their tests, start them with delegate_async (agent auto picks a free worker; "
+    "declare paths), integrate meanwhile, then wait_jobs once "
     "(delegate_blocking if nothing else is left); "
     "never poll. Verify with one deterministic check (verify, if offered) and the diff; read files only where a check "
     "fails; never redo the worker's work; no recursive delegation or uncontrolled retries. Workers may lack a shell. "
@@ -287,7 +306,11 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
         "health_check": service.health_check,
     }
     agents = {key: agent for key, agent in sorted(service.config.agents.items()) if agent.enabled}
-    tools = _make_tools(list(agents), sorted(service.config.verification_commands))
+    tools = _make_tools(
+        list(agents),
+        sorted(service.config.verification_commands),
+        routing=any(agent.routing != "off" for agent in agents.values()),
+    )
     validators = {tool.name: Draft202012Validator(tool.inputSchema) for tool in tools}
 
     async def list_tools() -> list[Tool]:

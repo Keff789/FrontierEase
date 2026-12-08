@@ -271,6 +271,9 @@ class AgentConfig(_CapableRecord):
     # The operator approved sending workspace data to this external agent, so callers need not pass allow_external.
     # A caller's confidential=true still blocks it.
     external_approved: bool = False
+    # Pool membership for agent="auto": "standard" takes normal packages, "strong" also takes hard ones and
+    # receives packages that failed on a standard worker. "off" keeps the agent out of automatic routing.
+    routing: Literal["off", "standard", "strong"] = "off"
     acp_args: list[str] = Field(default_factory=list, max_length=32, repr=False)
     acp_executable_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
     acp_profile: ACPProfile | None = Field(default=None, repr=False)

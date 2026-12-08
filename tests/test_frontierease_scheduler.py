@@ -78,6 +78,35 @@ async def test_queue_deadline_and_capacity_mismatch_preserve_existing_lease(tmp_
         peer.close()
 
 
+async def test_released_capacity_can_be_raised_and_two_grants_held(tmp_path):
+    owner, peer = SharedScheduler(tmp_path / "state"), SharedScheduler(tmp_path / "state")
+    try:
+        (await owner.acquire({"endpoint": 1})).release(cleanup_confirmed=True)
+        first = await peer.acquire({"endpoint": 2})
+        second = await asyncio.wait_for(owner.acquire({"endpoint": 2}), 1)
+        assert first.ticket_id != second.ticket_id
+        first.release(cleanup_confirmed=True)
+        second.release(cleanup_confirmed=True)
+        assert owner.diagnostics() == {"queued": 0, "running": 0, "quarantined": 0}
+    finally:
+        owner.close()
+        peer.close()
+
+
+async def test_capacity_mismatch_while_grant_held_is_unaffected(tmp_path):
+    owner, peer = SharedScheduler(tmp_path / "state"), SharedScheduler(tmp_path / "state")
+    try:
+        held = await owner.acquire({"endpoint": 1})
+        with pytest.raises(BackendError, match="scheduler_capacity_mismatch"):
+            await peer.acquire({"endpoint": 2})
+        assert owner.diagnostics() == {"queued": 0, "running": 1, "quarantined": 0}
+        held.release(cleanup_confirmed=True)
+        (await peer.acquire({"endpoint": 1})).release(cleanup_confirmed=True)
+    finally:
+        owner.close()
+        peer.close()
+
+
 @pytest.mark.parametrize("temporary_resources", [{"busy": 1}, {"pool": 2}])
 async def test_partial_quarantine_preserves_waiting_capacity_and_fifo(tmp_path, temporary_resources):
     owner, peer = SharedScheduler(tmp_path / "state"), SharedScheduler(tmp_path / "state")
