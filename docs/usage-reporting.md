@@ -194,6 +194,8 @@ alone passed 12/14 (13 min). Caller: Claude Code, same model and isolated profil
 | r3 | direct (rebuilt DeepSeek day) | 304.9 | 9 | 357,108 | 55,614 | 39,830 | 1.313 | 14/14 |
 | r9 | FrontierEase (0.3.0) | 802.0 | 14 | 485,916 | 41,866 | 17,637 | 0.785 | 14/14 |
 | r10 | FrontierEase (0.3.0) | 650.3 | 14 | 520,336 | 49,577 | 20,018 | 0.901 | 14/14 |
+| r11 | FrontierEase (0.4.0rc1, auto) | 576.3 | 11 | – | – | 14,946 | 0.713 | 14/14 |
+| r12 | FrontierEase (0.4.0rc1, auto) | 550.6 | 11 | – | – | 18,547 | 0.796 | 14/14 |
 
 - r1 FrontierEase: the caller planned to delegate tests and README to a self-hosted worker but was refused
   (`external_denied`) and did the work itself. This led to operator approval (`external_approved`) and listed checks.
@@ -219,5 +221,9 @@ alone passed 12/14 (13 min). Caller: Claude Code, same model and isolated profil
   single step without writing files. In r9/r10 the caller split the package between DeepSeek (682 and 542 lines,
   715 s and 548 s, verify passed) and Qwen (457 and 534 lines, 191 s and 505 s) running concurrently. Against the
   mean of the three direct runs (266 s, 1.18 USD): client cost -33% and -24%, wall time 3.0x and 2.4x.
+- r11/r12 (0.4.0rc1: `agent: "auto"`, Qwen with two slots, DeepSeek strong): the caller submitted four and
+  three packages (three marked hard in r11). Qwen ran two packages at once and took the next queued one the moment
+  a slot freed; every package passed its check, no fallback was needed. Against the mean of the direct runs:
+  client cost -40% and -33%, wall time 2.2x and 2.1x (r9/r10: 3.0x and 2.4x).
 - Delegation is not deterministic: with the same instructions the caller tried to delegate in 9 of 10 FrontierEase runs. The caller still
   kept shared interfaces and integration. Observations on one fixture, not a general claim.
