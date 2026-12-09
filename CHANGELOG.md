@@ -4,7 +4,10 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
 - Reserve tier: agents with `routing: "reserve"` (for example quota-limited subscription agents) never take a package first; a package that failed on a standard and then a strong worker escalates to a reserve agent (at most two fallbacks). A worker that reports `acp_usage_limited` hands on to the next reserve agent without counting as an attempt. Results list every failed attempt in `fallback_chain`.
+- Instructions: never implement modules or write docs in the caller; write shared interfaces once to a spec file that short package prompts reference, delegate base modules first and dependents as several small parallel packages, and collect each wave with one `wait_jobs` call. In the XL benchmark this cut the caller's output tokens by about a third.
 
 ## [0.4.1] - 2026-12-09
 

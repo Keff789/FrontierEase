@@ -225,5 +225,15 @@ alone passed 12/14 (13 min). Caller: Claude Code, same model and isolated profil
   three packages (three marked hard in r11). Qwen ran two packages at once and took the next queued one the moment
   a slot freed; every package passed its check, no fallback was needed. Against the mean of the direct runs:
   client cost -40% and -33%, wall time 2.2x and 2.1x (r9/r10: 3.0x and 2.4x).
-- Delegation is not deterministic: with the same instructions the caller tried to delegate in 9 of 10 FrontierEase runs. The caller still
-  kept shared interfaces and integration. Observations on one fixture, not a general claim.
+- r13 (0.5.0rc1, subscription agents as `reserve`): every package passed on the self-hosted workers, so the
+  reserve was not used; 535 s, caller output 15.5k tokens, 0.70 USD. The caller still wrote the three base modules
+  and the README itself (about 21k characters) and sent 12.5k characters of package prompts.
+- Instruction variants that keep the caller from implementing anything: r14 (caller wrote only a spec file, the
+  dependents went to DeepSeek as one large package): 2,300 s, 8.1k output tokens, 0.50 USD. r16 (parallel waves,
+  but the spec repeated in every prompt, 14.3k characters): 2,472 s, 10.9k, 0.64 USD; DeepSeek stalled on the README
+  until the 30-minute limit and the reserve agent finished it in 29 s. r17 (the 0.5.0 instructions: spec file once,
+  short prompts of 5.4k characters in total, three waves of small parallel packages): 1,351 s, 9.9k output tokens,
+  0.60 USD, no fallback. Against r13 the caller's output fell by 36% at 2.5x wall time. All runs 14/14.
+- Delegation is not deterministic: with the same instructions the caller tried to delegate in 9 of 10 FrontierEase
+  runs before 0.5.0 and in every 0.5.0 candidate run. One run per variant on one fixture, not a general claim; with
+  unchanged instructions r11 and r12 already differed by 24% in caller output.
