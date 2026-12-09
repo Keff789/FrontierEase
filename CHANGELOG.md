@@ -4,6 +4,10 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-09
+
+- An ACP turn error keeps the agent's own message from the JSON-RPC error data (bounded) instead of a bare "Internal error"; an exhausted Codex subscription (`usageLimitExceeded`) is reported as `acp_usage_limited` instead of `acp_failed`.
+
 ## [0.4.0] - 2026-12-08
 
 - Automatic routing: `agent: "auto"` queues a package to the first free worker of the operator's pool (`AgentConfig.routing`: `standard` or `strong`), so many small packages balance across workers; `difficulty: "hard"` uses only strong workers.

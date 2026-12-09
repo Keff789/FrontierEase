@@ -302,6 +302,24 @@ def _sanitize_stderr(raw: bytes) -> str:
     return f"{joined} [truncated]" if truncated else joined
 
 
+_ERROR_DETAIL_LIMIT = 300
+
+
+def _request_error_detail(exc: BaseException) -> str:
+    """The agent's own message from a JSON-RPC error's ``data``, bounded; agents often send only "Internal error"."""
+    data = getattr(exc, "data", None)
+    message = data.get("message") if isinstance(data, dict) else None
+    if not isinstance(message, str):
+        return ""
+    return " ".join(message.split())[:_ERROR_DETAIL_LIMIT]
+
+
+def _is_usage_limit(exc: BaseException) -> bool:
+    """A subscription allowance that is exhausted, as Codex reports it in ``codexErrorInfo``."""
+    data = getattr(exc, "data", None)
+    return isinstance(data, dict) and data.get("codexErrorInfo") == "usageLimitExceeded"
+
+
 class ACPHandshakeError(Exception):
     """A session could not be opened (spawn or handshake failed). Pre-prompt, so re-execution-safe.
 
@@ -1257,13 +1275,14 @@ class ACPSession:
                 )
             )
         except Exception as exc:
+            detail = _request_error_detail(exc)
             return self._stamp(
                 _failed(
                     self._target,
                     self._policy,
                     start,
-                    ErrorCode.ACP_TURN_ERROR,
-                    f"ACP turn for {self._descriptor.id} failed: {exc}",
+                    ErrorCode.RATE_LIMITED if _is_usage_limit(exc) else ErrorCode.ACP_TURN_ERROR,
+                    f"ACP turn for {self._descriptor.id} failed: {exc}" + (f" ({detail})" if detail else ""),
                     ReexecutionSafety.AMBIGUOUS,
                 )
             )
