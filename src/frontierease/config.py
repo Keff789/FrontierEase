@@ -272,8 +272,10 @@ class AgentConfig(_CapableRecord):
     # A caller's confidential=true still blocks it.
     external_approved: bool = False
     # Pool membership for agent="auto": "standard" takes normal packages, "strong" also takes hard ones and
-    # receives packages that failed on a standard worker. "off" keeps the agent out of automatic routing.
-    routing: Literal["off", "standard", "strong"] = "off"
+    # receives packages that failed on a standard worker. "reserve" never takes a package first; it receives
+    # packages that failed on a strong worker (for example a quota-limited subscription agent). "off" keeps the
+    # agent out of automatic routing.
+    routing: Literal["off", "standard", "strong", "reserve"] = "off"
     acp_args: list[str] = Field(default_factory=list, max_length=32, repr=False)
     acp_executable_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
     acp_profile: ACPProfile | None = Field(default=None, repr=False)

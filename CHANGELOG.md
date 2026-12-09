@@ -4,6 +4,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Reserve tier: agents with `routing: "reserve"` (for example quota-limited subscription agents) never take a package first; a package that failed on a standard and then a strong worker escalates to a reserve agent (at most two fallbacks). A worker that reports `acp_usage_limited` hands on to the next reserve agent without counting as an attempt. Results list every failed attempt in `fallback_chain`.
+
 ## [0.4.1] - 2026-12-09
 
 - An ACP turn error keeps the agent's own message from the JSON-RPC error data (bounded) instead of a bare "Internal error"; an exhausted Codex subscription (`usageLimitExceeded`) is reported as `acp_usage_limited` instead of `acp_failed`.
