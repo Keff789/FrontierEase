@@ -305,7 +305,7 @@ class JobManager:
             result["task_id"] = response["task_id"]
         if "session_handle" in response:
             result["session_handle"] = response["session_handle"]
-        for key in ("routed_agent", "fallback_from"):
+        for key in ("routed_agent", "fallback_from", "fallback_chain"):
             if key in response:
                 result[key] = response[key]
         if "error" in response:

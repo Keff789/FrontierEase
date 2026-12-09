@@ -89,6 +89,8 @@ _FALLBACK_PREFIX = (
     "Inspect the current state first, then complete and fix the task.\n\n"
 )
 # Refusals before a worker ran say nothing about the worker; another worker would be refused the same way.
+_MAX_ESCALATIONS = 2
+_QUOTA_ERRORS = frozenset({"acp_usage_limited"})
 _NO_FALLBACK = frozenset(
     {
         "external_denied", "workspace_denied", "permission_denied", "model_not_allowed", "agent_unavailable",
@@ -628,14 +630,14 @@ class Service:
 
     def routing_pool(self, difficulty: str = "normal", *, confidential: bool = False, allow_external: bool = False,
                      exclude: tuple[str, ...] = ()) -> list[str]:
-        """Agents that agent="auto" may use for a package of this difficulty."""
+        """Agents that agent="auto" may use for a package of this difficulty ("reserve": only reserve agents)."""
+        tiers = {"normal": ("standard", "strong"), "hard": ("strong",), "reserve": ("reserve",)}[difficulty]
         return [
             key
             for key, agent in self.config.agents.items()
             if agent.enabled
-            and agent.routing != "off"
+            and agent.routing in tiers
             and "delegate" in agent.allowed_tasks
-            and (difficulty != "hard" or agent.routing == "strong")
             and (agent.locality == "local" or (not confidential and (allow_external or agent.external_approved)))
             and key not in exclude
         ]
@@ -704,39 +706,61 @@ class Service:
             return await self._execute_once("delegate", args)
         if auto:
             first["routed_agent"] = key
-        error = first.get("error", {}).get("code") if not first.get("ok") else None
-        verification = first.get("verification")
-        failed_check = isinstance(verification, dict) and verification.get("status") == "failed"
-        if (first.get("ok") and not failed_check) or error in _NO_FALLBACK:
-            return first
-        target: str | None = None
-        if isinstance(fallback, str) and fallback in self.config.agents and fallback != key:
-            target = fallback
-            claimed = False
-        elif auto and self.config.agents[key].routing == "standard":
-            strong = self.routing_pool(
-                "hard", confidential=confidential, allow_external=allow_external, exclude=(key,)
-            )
-            if strong:
-                target = await self._claim_route(strong, "hard")
-                claimed = True
-        if target is None:
-            return first
-        outcome = f"failed with {error}" if error else "its acceptance check failed"
-        if failed_check and isinstance(verification, dict) and verification.get("output_tail"):
-            outcome += " with this output:\n" + str(verification["output_tail"])[-1500:]
-        second_args = cast(
-            OperationArguments,
-            {**args, "prompt": _FALLBACK_PREFIX.format(outcome=outcome) + args["prompt"]},
-        )
-        second_args.pop("session_handle", None)
-        second_args.pop("model", None)
-        second = await self._run_tracked(target, second_args, claimed=claimed)
-        second["fallback_from"] = {"agent": key, "task_id": first.get("task_id"), "error": error,
-                                   "verification": verification.get("status") if isinstance(verification, dict) else None}
-        if auto:
-            second["routed_agent"] = target
-        return second
+        result = first
+        tried = [key]
+        claimed = False
+        escalations = 0
+        next_args = args
+        # Escalate a failed package at most twice: standard -> strong -> reserve (or to an explicit fallback_agent).
+        while True:
+            error = result.get("error", {}).get("code") if not result.get("ok") else None
+            verification = result.get("verification")
+            failed_check = isinstance(verification, dict) and verification.get("status") == "failed"
+            if (result.get("ok") and not failed_check) or error in _NO_FALLBACK:
+                return result
+            if error not in _QUOTA_ERRORS and escalations >= _MAX_ESCALATIONS:
+                return result
+            target: str | None = None
+            if len(tried) == 1 and isinstance(fallback, str) and fallback in self.config.agents and fallback != key:
+                target, claimed = fallback, False
+            elif auto:
+                tier = {"standard": "hard", "strong": "reserve", "reserve": "reserve"}.get(
+                    self.config.agents[tried[-1]].routing
+                )
+                pool = self.routing_pool(
+                    tier, confidential=confidential, allow_external=allow_external, exclude=tuple(tried)
+                ) if tier else []
+                if not pool and tier == "hard":
+                    tier = "reserve"
+                    pool = self.routing_pool(
+                        tier, confidential=confidential, allow_external=allow_external, exclude=tuple(tried)
+                    )
+                if pool:
+                    target, claimed = await self._claim_route(pool, "hard"), True
+            if target is None:
+                return result
+            # A worker whose subscription allowance is used up did no work: pass on the previous outcome, and
+            # do not count the attempt as an escalation.
+            if error not in _QUOTA_ERRORS:
+                escalations += 1
+                outcome = f"failed with {error}" if error else "its acceptance check failed"
+                if failed_check and isinstance(verification, dict) and verification.get("output_tail"):
+                    outcome += " with this output:\n" + str(verification["output_tail"])[-1500:]
+                next_args = cast(
+                    OperationArguments,
+                    {**args, "prompt": _FALLBACK_PREFIX.format(outcome=outcome) + args["prompt"]},
+                )
+                next_args.pop("session_handle", None)
+                next_args.pop("model", None)
+            previous = {"agent": tried[-1], "task_id": result.get("task_id"), "error": error,
+                        "verification": verification.get("status") if isinstance(verification, dict) else None}
+            chain = [*result.get("fallback_chain", []), previous]
+            result = await self._run_tracked(target, next_args, claimed=claimed)
+            result["fallback_from"] = previous
+            result["fallback_chain"] = chain
+            if auto:
+                result["routed_agent"] = target
+            tried.append(target)
 
     async def _execute(
         self, operation: str, arguments: OperationArguments, diagnostics: TimeoutCapture

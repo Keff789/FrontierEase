@@ -309,7 +309,7 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
     tools = _make_tools(
         list(agents),
         sorted(service.config.verification_commands),
-        routing=any(agent.routing != "off" for agent in agents.values()),
+        routing=any(agent.routing in ("standard", "strong") for agent in agents.values()),
     )
     validators = {tool.name: Draft202012Validator(tool.inputSchema) for tool in tools}
 
