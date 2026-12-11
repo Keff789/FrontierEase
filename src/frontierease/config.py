@@ -490,6 +490,10 @@ class AppConfig(_Record):
     # Make files and directories a write delegation adds or modifies group-writable, so another user sharing the
     # workspace through group or ACL permissions can edit worker results (an ACL mask follows the group bits).
     workspace_group_writable: bool = False
+    # "copy": write delegations run in a private copy of the workspace (dependency folders linked, .git left out) and
+    # their changes are applied back afterwards, only to files unchanged since the job started. Callers can override
+    # it per delegation with `isolate`.
+    workspace_isolation: Literal["shared", "copy"] = "shared"
     max_parallel: int = Field(default=2, ge=1, le=64)
     timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
     job_queue_timeout_seconds: float = Field(default=600.0, gt=0, le=3600, allow_inf_nan=False)
