@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import tempfile
 import time
 from collections import Counter, OrderedDict
@@ -101,6 +102,13 @@ _NO_FALLBACK = frozenset(
 
 
 MAX_DECLARED_PATHS = 64
+# Changes outside a package's paths are named only so the caller notices concurrent work; a short sample suffices.
+MAX_OUTSIDE_PATHS = 10
+# Failures after which the files are not worth checking: nothing ran, or the deadline is already spent.
+_NO_VERIFY_AFTER_FAILURE = frozenset(
+    {"timeout", "timed_out", "backend_timeout", "task_timeout", "queue_timeout", "service_closed",
+     "sandbox_unavailable", "backend_unavailable", "backend_unreachable", "acp_usage_limited", "prompt_too_large"}
+)
 
 
 def resolve_declared_paths(raw: Any, workspace: Path, write: bool) -> tuple[Path, ...] | None:
@@ -210,6 +218,34 @@ def _merge_agent_metrics(first: TaskMetricsValues, second: TaskMetricsValues) ->
         else:
             merged[key] = value
     return merged  # type: ignore[return-value]
+
+
+def _make_group_writable(workspace: Path, files: Any) -> None:
+    """Add group write to added or modified files and their parent directories inside the workspace that this process
+    owns; best effort, never follows symbolic links."""
+    root = workspace.resolve()
+    seen: set[Path] = set()
+    for item in files:
+        if item.status == "deleted":
+            continue
+        target = root / item.path
+        for path in (target, *target.parents):
+            if path == root or root not in path.parents or path in seen:
+                break
+            seen.add(path)
+            try:
+                info = os.lstat(path)
+                if info.st_uid != os.getuid() or stat.S_ISLNK(info.st_mode):
+                    continue
+                extra = stat.S_IWGRP | (stat.S_IXGRP if stat.S_ISDIR(info.st_mode) else 0)
+                if info.st_mode & extra != extra:
+                    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+                    try:
+                        os.fchmod(fd, stat.S_IMODE(os.fstat(fd).st_mode) | extra)
+                    finally:
+                        os.close(fd)
+            except OSError:
+                continue
 
 
 async def _safe_snapshot(workspace: Path) -> Any:
@@ -758,8 +794,8 @@ class Service:
             result = await self._run_tracked(target, next_args, claimed=claimed)
             result["fallback_from"] = previous
             result["fallback_chain"] = chain
-            if auto:
-                result["routed_agent"] = target
+            # Name the worker that produced this result, also when the caller chose the first agent explicitly.
+            result["routed_agent"] = target
             tried.append(target)
 
     async def _execute(
@@ -878,6 +914,8 @@ class Service:
             response = {"ok": False, "error": {"code": error}}
             if isinstance(exc, BackendError) and exc.failure_source is not None:
                 response["error"]["source"] = exc.failure_source
+            if isinstance(exc, BackendError) and exc.detail:
+                response["error"]["detail"] = exc.detail
         except Exception:
             error = "internal_error"
             response = {"ok": False, "error": {"code": error}}
@@ -1051,6 +1089,15 @@ class Service:
                     if exc.code != "output_limit" or exc.session_id is None or not supports_session_continuation(
                         agent
                     ):
+                        if (
+                            verify_req is not None
+                            and write
+                            and verification_out is not None
+                            and exc.code not in _NO_VERIFY_AFTER_FAILURE
+                        ):
+                            # The run failed but may have left usable files: check them, so the caller (or the
+                            # fallback worker) knows whether the result already passes.
+                            verification_out.update(await run_verification(verify_req, workspace))
                         raise
                     cut_metrics = (
                         {k: v for k, v in asdict(exc.metrics).items() if v is not None} if exc.metrics else {}
@@ -1111,6 +1158,8 @@ class Service:
                     after_snapshot = await _safe_snapshot(workspace)
                     if after_snapshot is not None:
                         change_set = diff_workspace_changes(before_snapshot, after_snapshot)
+                        if self.config.workspace_group_writable and change_set.files:
+                            await asyncio.to_thread(_make_group_writable, workspace, change_set.files)
                         outside: list[str] = []
                         if paths is not None and change_set.files is not None:
                             # Concurrent packages share the workspace: report only this package's paths
@@ -1120,7 +1169,9 @@ class Service:
                             change_set = replace(change_set, files=inside, total_files=len(inside))
                         changes_out.update(change_set.to_dict())
                         if outside:
-                            changes_out["outside_paths"] = outside[:MAX_DECLARED_PATHS]
+                            changes_out["outside_paths"] = outside[:MAX_OUTSIDE_PATHS]
+                            if len(outside) > MAX_OUTSIDE_PATHS:
+                                changes_out["outside_paths_total"] = len(outside)
                 if data_directory is not None:
                     self._native_inflight.discard(data_directory)
                     if not any(item.data_directory == data_directory for item in self._sessions.values()):
