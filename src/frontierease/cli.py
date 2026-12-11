@@ -421,8 +421,29 @@ def _bwrap_command(
     argv += ["--bind" if write else "--ro-bind", str(workspace), str(workspace)]
     if (workspace / ".git").exists():
         argv += ["--ro-bind", str(workspace / ".git"), str(workspace / ".git")]
+    for target in _linked_dependency_dirs(workspace):
+        argv += ["--ro-bind", str(target), str(target)]
     argv += ["--chdir", str(workspace), "--"]
     return argv
+
+
+def _linked_dependency_dirs(workspace: Path) -> list[Path]:
+    """Dependency folders an isolated job copy links to; visible read-only so checks can import them."""
+    from .isolation import ISOLATION_DIR, LINKED_DIRS
+
+    if workspace.parent.name != ISOLATION_DIR:
+        return []
+    origin = workspace.parent.parent
+    targets: list[Path] = []
+    for name in sorted(LINKED_DIRS):
+        link = workspace / name
+        if not link.is_symlink():
+            continue
+        target = link.resolve()
+        # Only the copy's own links into its origin workspace, never arbitrary symlinks a worker planted.
+        if target == origin / name and target.is_dir():
+            targets.append(target)
+    return targets
 
 
 def _opencode_state_directory(path: Path, workspace: Path) -> Path:

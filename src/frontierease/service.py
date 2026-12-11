@@ -10,6 +10,7 @@ import shutil
 import stat
 import tempfile
 import time
+import uuid
 from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
@@ -49,6 +50,7 @@ from .feedback import (
 )
 from .scheduler import SharedScheduler
 from .telemetry import TaskMetrics, TaskMetricsValues, TelemetryStore
+from .isolation import ISOLATION_DIR, IsolatedCopy, IsolationError, apply_changes, create_copy, remove_copy
 from .verification import (
     build_repair_prompt,
     run_verification,
@@ -76,6 +78,7 @@ class OperationArguments(TypedDict, total=False):
     stream: bool
     verify: dict[str, Any]
     paths: list[str]
+    isolate: bool
     difficulty: str
     fallback_agent: str
 
@@ -246,6 +249,25 @@ def _make_group_writable(workspace: Path, files: Any) -> None:
                         os.close(fd)
             except OSError:
                 continue
+
+
+_STALE_COPY_SECONDS = 24 * 3600
+
+
+def _discard_stale_copies(workspace: Path) -> None:
+    """Remove kept job copies older than a day; best effort."""
+    root = workspace / ISOLATION_DIR
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return
+    cutoff = time.time() - _STALE_COPY_SECONDS
+    for entry in entries:
+        try:
+            if entry.is_dir(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                remove_copy(IsolatedCopy(workspace=workspace.resolve(), path=Path(entry.path).resolve()))
+        except OSError:
+            continue
 
 
 async def _safe_snapshot(workspace: Path) -> Any:
@@ -1041,13 +1063,29 @@ class Service:
                 self._native_inflight.add(data_directory)
             started = time.perf_counter()
             before_snapshot = await _safe_snapshot(workspace) if write else None
+            isolate = (
+                bool(args.get("isolate", self.config.workspace_isolation == "copy"))
+                and write
+                and changes_out is not None
+            )
+            copy: IsolatedCopy | None = None
+            if isolate:
+                if before_snapshot is None or before_snapshot.files is None:
+                    raise BackendError("isolation_failed")
+                await asyncio.to_thread(_discard_stale_copies, workspace)
+                try:
+                    copy = await asyncio.to_thread(create_copy, workspace, uuid.uuid4().hex)
+                except IsolationError as exc:
+                    raise BackendError(exc.code) from None
+            work_dir = copy.path if copy is not None else workspace
+            succeeded = False
 
             async def _invoke_worker(worker_prompt: str, resume_id: str | None) -> cli.AgentResult:
                 if data_directory is not None:
                     run = cli.run_agent(
                         agent,
                         worker_prompt,
-                        workspace,
+                        work_dir,
                         write,
                         model,
                         timeout,
@@ -1056,12 +1094,12 @@ class Service:
                         opencode_data_directory=data_directory,
                     )
                 elif resume_id is None:
-                    run = cli.run_agent(agent, worker_prompt, workspace, write, model, timeout, endpoint=endpoint)
+                    run = cli.run_agent(agent, worker_prompt, work_dir, write, model, timeout, endpoint=endpoint)
                 else:
                     run = cli.run_agent(
                         agent,
                         worker_prompt,
-                        workspace,
+                        work_dir,
                         write,
                         model,
                         timeout,
@@ -1097,7 +1135,7 @@ class Service:
                         ):
                             # The run failed but may have left usable files: check them, so the caller (or the
                             # fallback worker) knows whether the result already passes.
-                            verification_out.update(await run_verification(verify_req, workspace))
+                            verification_out.update(await run_verification(verify_req, work_dir))
                         raise
                     cut_metrics = (
                         {k: v for k, v in asdict(exc.metrics).items() if v is not None} if exc.metrics else {}
@@ -1112,7 +1150,7 @@ class Service:
                     result.session_id, args, agent, model, data_directory=data_directory, scope=scope
                 )
                 if verify_req is not None:
-                    ver = await run_verification(verify_req, workspace)
+                    ver = await run_verification(verify_req, work_dir)
                     total_verification_ms = float(ver["duration_ms"])
                     repair_attempts_used = 0
                     if ver["status"] == "failed" and verify_req.repair_attempts == 1 and result.session_id is not None:
@@ -1133,13 +1171,14 @@ class Service:
                             result.session_id, args, agent, model, data_directory=data_directory, scope=scope
                         )
                         repair_attempts_used = 1
-                        ver = await run_verification(verify_req, workspace)
+                        ver = await run_verification(verify_req, work_dir)
                         total_verification_ms += float(ver["duration_ms"])
                     if verification_out is not None:
                         verification_out.update(ver)
                     if verification_metrics is not None:
                         verification_metrics["verification_ms"] = round(total_verification_ms, 3)
                         verification_metrics["repair_attempts"] = repair_attempts_used
+                succeeded = verification_out is None or verification_out.get("status") != "failed"
                 return result, handle
             except (TimeoutError, BackendError) as exc:
                 if isinstance(exc, BackendError) and exc.code not in {"timeout", "timed_out", "backend_timeout"}:
@@ -1155,10 +1194,14 @@ class Service:
                 ) from None
             finally:
                 if before_snapshot is not None and changes_out is not None:
-                    after_snapshot = await _safe_snapshot(workspace)
+                    after_snapshot = await _safe_snapshot(work_dir)
                     if after_snapshot is not None:
                         change_set = diff_workspace_changes(before_snapshot, after_snapshot)
-                        if self.config.workspace_group_writable and change_set.files:
+                        if copy is not None and change_set.files is not None:
+                            changes_out["isolation"] = await self._finish_copy(
+                                copy, before_snapshot, change_set.files, paths, apply=succeeded
+                            )
+                        elif self.config.workspace_group_writable and change_set.files:
                             await asyncio.to_thread(_make_group_writable, workspace, change_set.files)
                         outside: list[str] = []
                         if paths is not None and change_set.files is not None:
@@ -1172,10 +1215,46 @@ class Service:
                             changes_out["outside_paths"] = outside[:MAX_OUTSIDE_PATHS]
                             if len(outside) > MAX_OUTSIDE_PATHS:
                                 changes_out["outside_paths_total"] = len(outside)
+                if copy is not None and "isolation" not in (changes_out or {}):
+                    # No usable change listing: keep nothing half-applied, drop the copy.
+                    await asyncio.to_thread(remove_copy, copy)
                 if data_directory is not None:
                     self._native_inflight.discard(data_directory)
                     if not any(item.data_directory == data_directory for item in self._sessions.values()):
                         self._discard_native_state(data_directory)
+
+    async def _finish_copy(
+        self,
+        copy: IsolatedCopy,
+        before: Any,
+        files: tuple[Any, ...],
+        paths: tuple[Path, ...] | None,
+        *,
+        apply: bool,
+    ) -> dict[str, Any]:
+        """Apply a finished isolated job to the workspace, or keep its copy for inspection."""
+        relative = copy.path.relative_to(copy.workspace).as_posix()
+        if not apply:
+            # Failed or unchecked work stays out of the shared workspace; the copy remains for the caller.
+            return {"mode": "copy", "applied": [], "conflicts": [], "skipped": [], "kept": relative}
+        workspace = copy.workspace
+
+        def allowed(path: str) -> bool:
+            return paths is None or _in_scope(workspace, path, paths)
+
+        base = {path: entry.sha256 for path, entry in (before.files or {}).items()}
+        result = await asyncio.to_thread(apply_changes, copy, files, base, allowed=allowed)
+        report: dict[str, Any] = {"mode": "copy", **result.to_dict()}
+        if self.config.workspace_group_writable and result.applied:
+            applied = set(result.applied)
+            await asyncio.to_thread(
+                _make_group_writable, workspace, [item for item in files if item.path in applied]
+            )
+        if result.conflicts:
+            report["kept"] = relative
+        else:
+            await asyncio.to_thread(remove_copy, copy)
+        return report
 
     def _session_scope(
         self, args: OperationArguments, agent: AgentConfig, model: ModelConfig, endpoint: ResolvedEndpoint | None = None

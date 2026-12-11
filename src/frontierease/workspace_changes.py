@@ -14,6 +14,8 @@ DEFAULT_IGNORE_PATTERNS: tuple[str, ...] = (
     ".git", ".venv", "node_modules", "__pycache__", ".*cache",
     # Build and test outputs: reporting them buries the source changes (for example hundreds of bundled fonts).
     "dist", "build", "coverage", ".next", ".turbo", "playwright-report", "test-results",
+    # Private job copies (see isolation.py) belong to running or kept delegations, never to the workspace.
+    ".frontierease-jobs",
 )
 MAX_FILES_DEFAULT = 20_000
 MAX_TEXT_FILE_BYTES_DEFAULT = 256 * 1024

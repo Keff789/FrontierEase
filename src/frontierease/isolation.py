@@ -1,0 +1,234 @@
+"""Private workspace copies with conflict-checked application of write changes."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import stat
+import tempfile
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Literal
+
+from .workspace_changes import FileChange
+
+ISOLATION_DIR = ".frontierease-jobs"
+LINKED_DIRS = frozenset({"node_modules", ".venv"})
+EXCLUDED_NAMES = frozenset({".git", ISOLATION_DIR})
+MAX_COPY_FILES = 20_000
+MAX_COPY_BYTES = 512 * 1024 * 1024
+_JOB_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_GITIGNORE_CONTENT = "*\n"
+_CHUNK_SIZE = 65_536
+
+
+class IsolationError(Exception):
+    """Failure while creating or applying an isolated workspace copy."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class IsolatedCopy:
+    """One private copy rooted below the real workspace's isolation directory."""
+
+    workspace: Path
+    path: Path
+
+
+@dataclass(frozen=True)
+class ApplyResult:
+    """Outcome of applying delegated changes back to the real workspace."""
+
+    applied: tuple[str, ...]
+    conflicts: tuple[str, ...]
+    skipped: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, list[str]]:
+        return {
+            "applied": list(self.applied),
+            "conflicts": list(self.conflicts),
+            "skipped": list(self.skipped),
+        }
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_CHUNK_SIZE):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _current_hash(target: Path) -> str | None:
+    if not os.path.isfile(target):
+        return None
+    return _file_sha256(target)
+
+
+def _safe_parts(path: str) -> tuple[str, ...] | None:
+    pure = PurePosixPath(path)
+    if pure.is_absolute():
+        return None
+    parts = pure.parts
+    if not parts or any(part == ".." for part in parts):
+        return None
+    if parts[0] == ISOLATION_DIR:
+        return None
+    return parts
+
+
+def _target_path(workspace: Path, path: str) -> Path | None:
+    parts = _safe_parts(path)
+    if parts is None:
+        return None
+    target = workspace.joinpath(*parts)
+    if target.is_symlink():
+        return None
+    current = workspace
+    for part in parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            return None
+    return target
+
+
+def _copy_tree(src: Path, dst: Path, counters: list[int], max_files: int, max_bytes: int) -> None:
+    with os.scandir(src) as entries:
+        for entry in entries:
+            name = entry.name
+            if name in EXCLUDED_NAMES:
+                continue
+            dest = dst / name
+            if entry.is_symlink():
+                os.symlink(os.readlink(entry.path), dest)
+            elif entry.is_dir(follow_symlinks=False):
+                if name in LINKED_DIRS:
+                    os.symlink(os.path.abspath(entry.path), dest)
+                else:
+                    dest.mkdir()
+                    os.chmod(dest, stat.S_IMODE(entry.stat(follow_symlinks=False).st_mode))
+                    _copy_tree(Path(entry.path), dest, counters, max_files, max_bytes)
+            elif entry.is_file(follow_symlinks=False):
+                size = entry.stat(follow_symlinks=False).st_size
+                if counters[0] + 1 > max_files or counters[1] + size > max_bytes:
+                    raise IsolationError("isolation_too_large")
+                shutil.copy2(entry.path, dest)
+                counters[0] += 1
+                counters[1] += size
+
+
+def create_copy(
+    workspace: Path,
+    job_id: str,
+    *,
+    max_files: int = MAX_COPY_FILES,
+    max_bytes: int = MAX_COPY_BYTES,
+) -> IsolatedCopy:
+    """Create a private, bounded copy of ``workspace`` for one job."""
+    if _JOB_ID_PATTERN.fullmatch(job_id) is None:
+        raise ValueError(f"invalid job_id: {job_id!r}")
+    resolved = workspace.resolve()
+    isolation = resolved / ISOLATION_DIR
+    isolation.mkdir(mode=0o755, exist_ok=True)
+    gitignore = isolation / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text(_GITIGNORE_CONTENT, encoding="utf-8")
+    copy_path = isolation / job_id
+    if os.path.lexists(copy_path):
+        raise IsolationError("isolation_failed")
+    try:
+        copy_path.mkdir()
+        os.chmod(copy_path, stat.S_IMODE(resolved.stat().st_mode))
+        _copy_tree(resolved, copy_path, [0, 0], max_files, max_bytes)
+    except IsolationError:
+        shutil.rmtree(copy_path, ignore_errors=True)
+        raise
+    except OSError:
+        shutil.rmtree(copy_path, ignore_errors=True)
+        raise IsolationError("isolation_failed") from None
+    return IsolatedCopy(workspace=resolved, path=copy_path.resolve())
+
+
+def _apply_one(
+    copy: IsolatedCopy,
+    change: FileChange,
+    base_hashes: Mapping[str, str],
+) -> Literal["applied", "conflict", "skipped"]:
+    path = change.path
+    target = _target_path(copy.workspace, path)
+    if target is None:
+        return "skipped"
+    if _current_hash(target) != base_hashes.get(path):
+        return "conflict"
+    if change.status == "deleted":
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            pass
+        return "applied"
+    source = copy.path / PurePosixPath(path)
+    if source.is_symlink() or not source.is_file():
+        return "skipped"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=target.parent, prefix=".frontierease-", suffix=".tmp")
+    os.close(descriptor)
+    temp_path = Path(temporary)
+    try:
+        shutil.copyfile(source, temp_path)
+        os.chmod(temp_path, stat.S_IMODE(source.stat().st_mode))
+        os.replace(temp_path, target)
+    finally:
+        try:
+            temp_path.unlink()
+        except OSError:
+            pass
+    return "applied"
+
+
+def apply_changes(
+    copy: IsolatedCopy,
+    changes: Iterable[FileChange],
+    base_hashes: Mapping[str, str],
+    *,
+    allowed: Callable[[str], bool] | None = None,
+) -> ApplyResult:
+    """Apply delegated changes to the real workspace, reporting conflicts."""
+    applied: list[str] = []
+    conflicts: list[str] = []
+    skipped: list[str] = []
+    for change in sorted(changes, key=lambda item: item.path):
+        path = change.path
+        if allowed is not None and not allowed(path):
+            skipped.append(path)
+            continue
+        try:
+            outcome = _apply_one(copy, change, base_hashes)
+        except OSError:
+            skipped.append(path)
+            continue
+        if outcome == "applied":
+            applied.append(path)
+        elif outcome == "conflict":
+            conflicts.append(path)
+        else:
+            skipped.append(path)
+    return ApplyResult(applied=tuple(applied), conflicts=tuple(conflicts), skipped=tuple(skipped))
+
+
+def remove_copy(copy: IsolatedCopy) -> None:
+    """Remove a private copy without following its linked directories."""
+    shutil.rmtree(copy.path, ignore_errors=True)
+    isolation = copy.workspace / ISOLATION_DIR
+    try:
+        with os.scandir(isolation) as entries:
+            names = {entry.name for entry in entries}
+    except OSError:
+        return
+    if names == {".gitignore"}:
+        shutil.rmtree(isolation, ignore_errors=True)

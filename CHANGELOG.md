@@ -4,6 +4,10 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
+- Isolated write delegations: with `workspace_isolation: "copy"` (profile) or `isolate: true` (per delegation), a write package runs in a private copy under `.frontierease-jobs/` (`node_modules` and `.venv` linked and visible read-only to checks, `.git` left out). The worker and its `verify` check see only that copy, so concurrent packages cannot break each other's checks. After a successful run the changes are applied to files unchanged since the job started; files edited meanwhile are reported as `conflicts`, changes outside `paths` as `skipped`. Failed, unchecked-failed or conflicting work stays in the copy (`kept`), copies older than a day are removed. Default stays `shared`.
+
 ## [0.5.1] - 2026-12-11
 
 - `workspace_group_writable` (profile option): files and directories a write delegation adds or modifies get group write, so a second user sharing the workspace through group or ACL permissions can edit worker results.

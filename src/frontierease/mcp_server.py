@@ -66,6 +66,11 @@ DELEGATE_PROPERTIES = {
         "description": "Write packages: workspace-relative files or directories this package changes; "
         "packages with disjoint paths run concurrently in one workspace.",
     },
+    "isolate": {
+        "type": "boolean",
+        "description": "Write packages: work in a private copy and apply the changes afterwards to files unchanged "
+        "since the start; conflicts are reported. Default from the operator profile.",
+    },
     **CAPABILITIES,
 }
 

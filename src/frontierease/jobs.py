@@ -33,6 +33,7 @@ _SUMMARY_LIMIT = 480
 _MAX_WAIT_SECONDS = 86400.0
 _REPORT_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?(CHANGED|CHECKS|OPEN)\s*:(.*)$")
 _MAX_REPORT_BLOCK_LINES = 10
+MAX_ISOLATION_PATHS = 10
 
 
 def _extract_report_block(output: str) -> str | None:
@@ -303,6 +304,16 @@ class JobManager:
             result["outside_paths"] = changes["outside_paths"]
             if isinstance(changes.get("outside_paths_total"), int):
                 result["outside_paths_total"] = changes["outside_paths_total"]
+        isolation = changes.get("isolation") if isinstance(changes, dict) else None
+        if isinstance(isolation, dict):
+            # Compact: how many files reached the workspace, plus anything the caller must look at.
+            compact: dict[str, Any] = {"applied": len(isolation.get("applied") or [])}
+            for key in ("conflicts", "skipped"):
+                if isolation.get(key):
+                    compact[key] = isolation[key][:MAX_ISOLATION_PATHS]
+            if isolation.get("kept"):
+                compact["kept"] = isolation["kept"]
+            result["isolation"] = compact
         if "task_id" in response:
             result["task_id"] = response["task_id"]
         if "session_handle" in response:
