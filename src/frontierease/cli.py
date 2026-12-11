@@ -742,6 +742,7 @@ def _observed_cli_metrics(events: list[dict[str, Any]], backend: str, malformed:
 
 
 _MUTATING_TOOLS = frozenset({"edit", "write", "patch", "multiedit", "apply_patch", "bash"})
+_REPORTED_TOOLS = frozenset({"read", "grep", "glob", "list", "todowrite", "todoread", "webfetch", "task"})
 
 
 def _tool_target(raw_input: object) -> object:
@@ -764,6 +765,7 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
     # Failed read-only calls (read, grep, glob, list, unavailable tools) never change the workspace, so they do
     # not fail a run that ends cleanly.
     unrecovered: set[tuple[str, object]] = set()
+    failed_categories: set[str] = set()
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
@@ -786,6 +788,9 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
             if isinstance(state, dict) and state.get("status") == "error":
                 tool_error = True
                 error_text = state.get("error")
+                category = tool_error_category(error_text) if isinstance(error_text, str) else None
+                if category:
+                    failed_categories.add(category)
                 # A shell call refused by the permission policy never ran and changed nothing; claimed test runs are
                 # covered by the report contract and server-side verification. Refused edits and writes stay fatal:
                 # a worker could claim a change that never happened.
@@ -854,7 +859,19 @@ def _parse_cli_output(stdout: str, backend: str, code: int, *, capture_session: 
     if tool_error and not unrecovered and clean_final and not error_event:
         tool_error = False  # only read-only or recovered tool failures, run ended cleanly
     if error_event or tool_error or code:
-        raise failure("cli_failed", source or "exit_status")
+        exc = failure("cli_failed", source or "exit_status")
+        detail: dict[str, Any] = {}
+        tools = sorted({tool for tool, _ in unrecovered if tool in _MUTATING_TOOLS or tool in _REPORTED_TOOLS})
+        if tools:
+            detail["failed_tools"] = tools
+        if failed_categories:
+            detail["tool_error_categories"] = sorted(failed_categories)
+        if error_event:
+            detail["error_event"] = True
+        if code:
+            detail["exit_code"] = code if isinstance(code, int) and -255 <= code <= 255 else None
+        exc.detail = detail or None
+        raise exc
     if not answer:
         raise failure("cli_protocol_error", "protocol")
     return AgentResult(answer, version, metrics, session_id=session_id)

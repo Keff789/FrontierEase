@@ -487,6 +487,9 @@ class AppConfig(_Record):
     monitoring: dict[str, PrometheusCollectorConfig] = Field(default_factory=dict)
     workspaces: list[Path] = Field(default_factory=list)
     allow_write: bool = False
+    # Make files and directories a write delegation adds or modifies group-writable, so another user sharing the
+    # workspace through group or ACL permissions can edit worker results (an ACL mask follows the group bits).
+    workspace_group_writable: bool = False
     max_parallel: int = Field(default=2, ge=1, le=64)
     timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
     job_queue_timeout_seconds: float = Field(default=600.0, gt=0, le=3600, allow_inf_nan=False)

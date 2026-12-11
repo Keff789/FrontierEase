@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Literal
+from typing import Any, TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from .telemetry import TaskMetrics
@@ -20,6 +20,7 @@ class BackendError(Exception):
         failure_source: CLIFailureSource | None = None,
         agent_version: str | None = None,
         session_id: str | None = None,
+        detail: dict[str, Any] | None = None,
     ) -> None:
         if metrics is not None:
             from .telemetry import TaskMetrics
@@ -41,4 +42,6 @@ class BackendError(Exception):
         self.agent_version = agent_version
         # Continuable native session, set only for failures a resumed session can finish (output_limit).
         self.session_id = session_id
+        # Structured reason (tool names, categories, exit code); never provider or subprocess text.
+        self.detail = detail
         super().__init__(self.code)

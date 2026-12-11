@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-DEFAULT_IGNORE_PATTERNS: tuple[str, ...] = (".git", ".venv", "node_modules", "__pycache__", ".*cache")
+DEFAULT_IGNORE_PATTERNS: tuple[str, ...] = (
+    ".git", ".venv", "node_modules", "__pycache__", ".*cache",
+    # Build and test outputs: reporting them buries the source changes (for example hundreds of bundled fonts).
+    "dist", "build", "coverage", ".next", ".turbo", "playwright-report", "test-results",
+)
 MAX_FILES_DEFAULT = 20_000
 MAX_TEXT_FILE_BYTES_DEFAULT = 256 * 1024
 MAX_TOTAL_TEXT_BYTES_DEFAULT = 32 * 1024 * 1024

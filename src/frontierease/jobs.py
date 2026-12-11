@@ -301,6 +301,8 @@ class JobManager:
         if isinstance(changes, dict) and isinstance(changes.get("outside_paths"), list):
             # Changes outside the declared paths, possibly made by a concurrent package.
             result["outside_paths"] = changes["outside_paths"]
+            if isinstance(changes.get("outside_paths_total"), int):
+                result["outside_paths_total"] = changes["outside_paths_total"]
         if "task_id" in response:
             result["task_id"] = response["task_id"]
         if "session_handle" in response:

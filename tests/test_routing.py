@@ -157,7 +157,7 @@ async def test_explicit_fallback_agent_and_policy_refusals(tmp_path: Path, monke
     result = await service.execute(
         "delegate", {"agent": "manual", "fallback_agent": "fast", "workspace": str(tmp_path), "prompt": "p"}
     )
-    assert result["ok"] and calls == ["manual", "fast"] and "routed_agent" not in result
+    assert result["ok"] and calls == ["manual", "fast"] and result["routed_agent"] == "fast"
     # A refusal before any worker ran is not retried elsewhere.
     calls.clear()
     refused = await service.execute(

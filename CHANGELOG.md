@@ -4,6 +4,14 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-11
+
+- `workspace_group_writable` (profile option): files and directories a write delegation adds or modifies get group write, so a second user sharing the workspace through group or ACL permissions can edit worker results.
+- A failed write delegation with a `verify` request still runs the check, so the caller and a fallback worker see whether the files left behind already pass.
+- `cli_failed` carries a structured `detail` (failed tool names, tool error categories, exit code), never provider text.
+- A result produced after a fallback names its worker in `routed_agent`, also when the first agent was chosen explicitly.
+- Change listings ignore build and test outputs (`dist`, `build`, `coverage`, `.next`, `.turbo`, `playwright-report`, `test-results`) and name at most 10 changes outside a package's paths, with `outside_paths_total`.
+
 ## [0.5.0] - 2026-12-09
 
 - Reserve tier: agents with `routing: "reserve"` (for example quota-limited subscription agents) never take a package first; a package that failed on a standard and then a strong worker escalates to a reserve agent (at most two fallbacks). A worker that reports `acp_usage_limited` hands on to the next reserve agent without counting as an attempt. Results list every failed attempt in `fallback_chain`.
