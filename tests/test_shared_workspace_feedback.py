@@ -22,7 +22,9 @@ from frontierease.workspace_changes import FileChange, snapshot
 
 
 def _python_bin() -> str:
-    return str(Path(sys.executable).resolve())
+    # Checks run sandboxed; a system interpreter is visible there, a CI virtualenv may not be.
+    system_python = Path("/usr/bin/python3")
+    return str(system_python.resolve()) if system_python.is_file() else sys.executable
 
 
 def _service(tmp_path: Path, *, group_writable: bool = False) -> tuple[Service, Path]:
