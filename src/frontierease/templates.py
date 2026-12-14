@@ -48,24 +48,8 @@ _COMMON = (
 )
 
 BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
-    "module": PromptTemplate(
-        summary="implement one module and its tests from a spec",
-        body=(
-            "Implement one module and its tests in this workspace.\n"
-            "- `spec` names the specification (file and section). Implement exactly what it says for `module`: "
-            "public names, signatures, behaviour, validation and error types. Replace an existing stub in place.\n"
-            "- Write `tests` with the project's test framework: at least one test per rule of the spec section, "
-            "including edge cases and every specified error.\n"
-            "- `uses` lists files that are already implemented: import and use them as they are.\n"
-            "- Done when the tests in `tests` pass.\n" + _COMMON
-        ),
-        required=("module", "tests", "spec"),
-        optional=("uses",),
-        path_vars=("module", "tests"),
-        verify_vars=("tests",),
-    ),
     "feature": PromptTemplate(
-        summary="implement everything a spec describes, with tests; for workers that run tests themselves",
+        summary="whole job in ONE package (all modules, tests, docs of a spec) for a worker that runs tests itself",
         body=(
             "Implement a complete feature in this workspace.\n"
             "- `spec` names the specification. Implement everything it describes, exactly: public names, "
@@ -81,6 +65,22 @@ BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
         required=("spec", "tests"),
         optional=("files",),
         path_vars=("files",),
+        verify_vars=("tests",),
+    ),
+    "module": PromptTemplate(
+        summary="one module and its tests from a spec, for workers without a shell",
+        body=(
+            "Implement one module and its tests in this workspace.\n"
+            "- `spec` names the specification (file and section). Implement exactly what it says for `module`: "
+            "public names, signatures, behaviour, validation and error types. Replace an existing stub in place.\n"
+            "- Write `tests` with the project's test framework: at least one test per rule of the spec section, "
+            "including edge cases and every specified error.\n"
+            "- `uses` lists files that are already implemented: import and use them as they are.\n"
+            "- Done when the tests in `tests` pass.\n" + _COMMON
+        ),
+        required=("module", "tests", "spec"),
+        optional=("uses",),
+        path_vars=("module", "tests"),
         verify_vars=("tests",),
     ),
     "tests": PromptTemplate(
