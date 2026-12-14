@@ -8,6 +8,7 @@ and reaches only the one configured endpoint through the relay.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -18,13 +19,13 @@ from .telemetry import TaskMetrics
 SUPPORTED_PI_VERSION = "1.10.0"
 PI_PROVIDER = "frontierease"
 PI_CLI = Path("node_modules/@earendil-works/pi-coding-agent/dist/cli.js")
-API_KEY_ENV = "INFERSPLICE_ENDPOINT_API_KEY"
 # No shell: the sandbox has no network and checks run server-side, like the other worker backends.
 READ_TOOLS = ("read", "grep", "find", "ls")
 WRITE_TOOLS = (*READ_TOOLS, "edit", "write")
 _MUTATING = frozenset({"edit", "write"})
 _THINKING = frozenset({"off", "minimal", "low", "medium", "high", "xhigh"})
 _MAX = 2**63 - 1
+PI_SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def pi_models_config(
@@ -32,7 +33,6 @@ def pi_models_config(
     base_url: str,
     relay_port: int,
     *,
-    api_key: bool,
     context_window: int | None,
     max_output_tokens: int | None,
     reasoning: bool,
@@ -52,23 +52,41 @@ def pi_models_config(
             PI_PROVIDER: {
                 "baseUrl": f"http://127.0.0.1:{relay_port}" + urlsplit(base_url).path,
                 "api": "openai-completions",
-                # A reference to the single selected credential, never an inline secret.
-                "apiKey": "$" + API_KEY_ENV if api_key else "none",
+                # A placeholder: the relay outside the sandbox adds the real credential, so neither pi nor a
+                # shell command it runs can read it.
+                "apiKey": "relay",
                 "models": [definition],
             }
         }
     }
 
 
-def pi_arguments(model_name: str, *, write: bool, thinking: str | None) -> list[str]:
-    """One-shot JSON run with only file tools and no project, user or network resources."""
+def pi_arguments(
+    model_name: str,
+    *,
+    write: bool,
+    thinking: str | None,
+    shell: bool = False,
+    context_files: bool = False,
+    session_dir: Path | None = None,
+    resume: str | None = None,
+) -> list[str]:
+    """One-shot JSON run with file tools (and a shell if enabled) and no user, extension or network resources."""
+    tools = (*(WRITE_TOOLS if write else READ_TOOLS), *(("bash",) if shell else ()))
     argv = [
-        "--print", "--mode", "json", "--no-session", "--offline",
+        "--print", "--mode", "json", "--offline",
         "--provider", PI_PROVIDER, "--model", model_name,
-        "--tools", ",".join(WRITE_TOOLS if write else READ_TOOLS),
-        "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes", "--no-mcp",
-        "--no-approve",
+        "--tools", ",".join(tools),
+        "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve",
     ]  # fmt: skip
+    if not context_files:
+        argv.append("--no-context-files")
+    if session_dir is None:
+        argv.append("--no-session")
+    else:
+        argv += ["--session-dir", str(session_dir)]
+        if resume is not None:
+            argv += ["--session", resume]
     if thinking in _THINKING:
         argv += ["--thinking", thinking]
     return argv
@@ -105,7 +123,9 @@ class PiStreamFilter:
         kind = event.get("type")
         kept: dict[str, Any] | None = None
         message = event.get("message")
-        if kind == "message_end" and isinstance(message, dict) and message.get("role") == "assistant":
+        if kind == "session":
+            kept = {"type": kind, "id": event.get("id")}
+        elif kind == "message_end" and isinstance(message, dict) and message.get("role") == "assistant":
             content = message.get("content")
             texts = [
                 {"type": "text", "text": block.get("text")}
@@ -132,9 +152,10 @@ def _count(value: object) -> int:
     return value if type(value) is int and 0 <= value <= _MAX else 0
 
 
-def parse_pi_output(stdout: str, code: int) -> tuple[str, dict[str, int]]:
-    """Return the final answer and summed usage; classify failures without keeping any transcript text."""
+def parse_pi_output(stdout: str, code: int) -> tuple[str, dict[str, int], str | None]:
+    """Return the final answer, summed usage and session ID; classify failures without keeping transcript text."""
     assistants: list[dict[str, Any]] = []
+    session_id: str | None = None
     unrecovered: set[tuple[str, object]] = set()
     targets: dict[object, tuple[str, object]] = {}
     settled = aborted = malformed = False
@@ -151,7 +172,10 @@ def parse_pi_output(stdout: str, code: int) -> tuple[str, dict[str, int]]:
             continue
         kind = event.get("type")
         message = event.get("message")
-        if kind == "message_end" and isinstance(message, dict) and message.get("role") == "assistant":
+        if kind == "session":
+            candidate = event.get("id")
+            session_id = candidate if isinstance(candidate, str) and PI_SESSION_ID.fullmatch(candidate) else None
+        elif kind == "message_end" and isinstance(message, dict) and message.get("role") == "assistant":
             assistants.append(message)
         elif kind == "tool_execution_start":
             args = event.get("args")
@@ -181,12 +205,15 @@ def parse_pi_output(stdout: str, code: int) -> tuple[str, dict[str, int]]:
     if not assistants:
         metrics = {}
 
-    def failure(error_code: str, source: str, detail: dict[str, Any] | None = None) -> BackendError:
+    def failure(
+        error_code: str, source: str, detail: dict[str, Any] | None = None, session: str | None = None
+    ) -> BackendError:
         exc = BackendError(
             error_code,
             metrics=TaskMetrics(**metrics),  # type: ignore[arg-type]
             failure_source=source,  # type: ignore[arg-type]
             agent_version=SUPPORTED_PI_VERSION,
+            session_id=session,
         )
         exc.detail = detail
         return exc
@@ -200,7 +227,8 @@ def parse_pi_output(stdout: str, code: int) -> tuple[str, dict[str, int]]:
         if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
     ).strip()
     if reason == "length":
-        raise failure("output_limit", "protocol")
+        # A reply cut at the output limit can be finished by resuming its session.
+        raise failure("output_limit", "protocol", session=None if malformed else session_id)
     if code or aborted or reason in ("error", "aborted") or unrecovered:
         detail: dict[str, Any] = {}
         if unrecovered:
@@ -213,4 +241,4 @@ def parse_pi_output(stdout: str, code: int) -> tuple[str, dict[str, int]]:
         raise failure("cli_failed", source, detail or None)
     if malformed or not settled or reason != "stop" or not answer:
         raise failure("cli_protocol_error", "protocol")
-    return answer, metrics
+    return answer, metrics, session_id

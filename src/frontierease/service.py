@@ -1061,7 +1061,7 @@ class Service:
         )
         paths = resolve_declared_paths(args.get("paths"), workspace, write)
         async with self._admit(limits, workspace, write, provider=model.provider, paths=paths):
-            native = agent.backend == "opencode" and agent.opencode_session_continuation
+            native = agent.native_continuation
             scope = self._session_scope(args, agent, model, endpoint)
             continuation = self._claim_session(args, agent, model, scope=scope)
             resume_session_id = continuation.session_id if continuation is not None else None
@@ -1281,7 +1281,7 @@ class Service:
             "model": model.model_dump(mode="json"),
             "provider": self.config.providers[model.provider].model_dump(mode="json"),
         }
-        if agent.backend == "opencode" and agent.opencode_session_continuation:
+        if agent.native_continuation:
             data["endpoint"] = self.config.endpoints[model.endpoint].model_dump(mode="json") if model.endpoint else None
             data["resolved_endpoint"] = asdict(endpoint) if endpoint is not None else None
             data["resolved_model"] = resolve_model_name(model)
@@ -1341,7 +1341,7 @@ class Service:
     ) -> _Continuation | None:
         if "session_handle" not in args:
             return None
-        native = agent.backend == "opencode" and agent.opencode_session_continuation
+        native = agent.native_continuation
         if not native and (agent.backend != "acp" or not agent.acp_session_continuation):
             raise BackendError("acp_continuation_disabled")
         handle = args["session_handle"]
@@ -1367,10 +1367,10 @@ class Service:
         data_directory: Path | None = None,
         scope: str | None = None,
     ) -> str | None:
-        native = agent.backend == "opencode" and agent.opencode_session_continuation
+        native = agent.native_continuation
         if not native and (not agent.acp_session_continuation or session_id is None):
             return None
-        if native and (not isinstance(session_id, str) or not cli.OPENCODE_SESSION_ID.fullmatch(session_id)):
+        if native and (not isinstance(session_id, str) or not cli.native_session_pattern(agent).fullmatch(session_id)):
             raise BackendError("opencode_invalid_session")
         if not isinstance(session_id, str) or not 1 <= len(session_id.encode("utf-8")) <= 4096:
             raise BackendError("acp_invalid_session")
