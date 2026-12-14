@@ -130,3 +130,31 @@ def test_profile_requires_node_and_package_for_pi_only(tmp_path: Path) -> None:
     ):
         with pytest.raises(ValueError):
             AppConfig.model_validate(config(bad))
+
+
+def test_stream_filter_keeps_only_what_the_parser_needs() -> None:
+    from frontierease.pi_backend import PiStreamFilter
+
+    big = "x" * 50_000
+    records = [
+        {"type": "session", "id": "s"},
+        {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": big}},
+        {"type": "tool_execution_start", "toolCallId": "c1", "toolName": "write", "args": {"path": "a.py",
+                                                                                         "content": big}},
+        {"type": "tool_execution_end", "toolCallId": "c1", "toolName": "write", "isError": False, "result": big},
+        {"type": "message_end", "message": {"role": "assistant", "stopReason": "stop", "usage": USAGE, "content": [
+            {"type": "thinking", "thinking": big}, {"type": "text", "text": "done"}]}},
+        {"type": "turn_end", "message": {"content": big}},
+        {"type": "agent_end", "messages": [big]},
+        {"type": "agent_settled", "aborted": False},
+    ]
+    raw = ("\n".join(json.dumps(record) for record in records) + "\n").encode()
+    reduce = PiStreamFilter()
+    reduced = b"".join(reduce(raw[i : i + 7001]) for i in range(0, len(raw), 7001)) + reduce.flush()
+    assert len(raw) > 300_000 and len(reduced) < 1000
+    assert parse_pi_output(reduced.decode(), 0) == ("done", {
+        "input_tokens": 2032, "output_tokens": 292, "cache_read_tokens": 0, "reasoning_tokens": 0,
+        "total_tokens": 2324})
+    broken = PiStreamFilter()
+    with pytest.raises(BackendError):
+        parse_pi_output((broken(raw + b"not json " + big.encode()) + broken.flush()).decode(), 0)

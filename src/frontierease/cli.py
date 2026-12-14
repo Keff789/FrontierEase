@@ -25,7 +25,7 @@ from .cli_diagnostics import CLIStreamCapture, observe_cli, tool_error_category
 from .cli_text import final_text
 from .errors import BackendError, CLIFailureSource
 from .pi_backend import API_KEY_ENV as PI_API_KEY_ENV
-from .pi_backend import PI_CLI, SUPPORTED_PI_VERSION, parse_pi_output, pi_arguments, pi_models_config
+from .pi_backend import PI_CLI, SUPPORTED_PI_VERSION, PiStreamFilter, parse_pi_output, pi_arguments, pi_models_config
 from .relay import endpoint_relay as _endpoint_relay
 from .telemetry import TaskMetrics, TaskMetricsValues
 from .worker_cleanup import current_cleanup
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 MAX_PROMPT_BYTES = 256 * 1024
+MAX_RAW_STREAM_BYTES = 256 * 1024 * 1024
 SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 SUPPORTED_CODEX_VERSION = "0.172.0"
 SUPPORTED_OPENCODE_VERSION = "1.2.21"
@@ -117,6 +118,7 @@ async def _run_process(
     timeout: float,
     stdin: str = "",
     capture: CLIStreamCapture | None = None,
+    stdout_filter: PiStreamFilter | None = None,
 ) -> tuple[int, str, str]:
     """Run argv directly with bounded pipes, a deadline, and group cleanup."""
     if os.name != "posix" or not math.isfinite(timeout) or timeout <= 0:
@@ -148,13 +150,23 @@ async def _run_process(
     async def read(stream: asyncio.StreamReader, name: Literal["stdout", "stderr"]) -> str:
         nonlocal total
         chunks: list[bytes] = []
+        reduce = stdout_filter if name == "stdout" else None
+        raw = 0
         while chunk := await stream.read(16384):
+            if reduce is not None:
+                # A verbose native stream is reduced before it counts; the raw stream keeps its own generous bound.
+                raw += len(chunk)
+                if raw > MAX_RAW_STREAM_BYTES:
+                    raise BackendError("cli_output_limit")
+                chunk = reduce(chunk)
             total += len(chunk)
             if capture is not None:
                 capture.feed(name, chunk)
             if total > MAX_OUTPUT_BYTES:
                 raise BackendError("cli_output_limit")
             chunks.append(chunk)
+        if reduce is not None:
+            chunks.append(reduce.flush())
         if capture is not None:
             capture.eof(name)
         return b"".join(chunks).decode("utf-8", errors="replace")
@@ -681,7 +693,10 @@ async def _run_agent(
                 failure: asyncio.Future[str] = asyncio.get_running_loop().create_future()
                 async with _endpoint_relay(endpoint, runtime, connection_failure=failure):
                     run = asyncio.create_task(
-                        _run_process(argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture)
+                        _run_process(
+                            argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture,
+                            stdout_filter=PiStreamFilter() if agent.backend == "pi" else None,
+                        )  # fmt: skip
                     )
                     try:
                         await asyncio.wait((run, failure), return_when=asyncio.FIRST_COMPLETED)

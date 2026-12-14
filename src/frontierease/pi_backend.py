@@ -74,6 +74,60 @@ def pi_arguments(model_name: str, *, write: bool, thinking: str | None) -> list[
     return argv
 
 
+class PiStreamFilter:
+    """Reduce pi's event stream to what the parser needs, as it arrives.
+
+    pi repeats every message as streaming deltas, in `turn_end` and again in `agent_end`, and tool events carry
+    whole file contents. Unfiltered, a normal package exceeds the bounded output capture.
+    """
+
+    def __init__(self) -> None:
+        self._pending = b""
+
+    def __call__(self, chunk: bytes) -> bytes:
+        *lines, self._pending = (self._pending + chunk).split(b"\n")
+        return b"".join(self._reduce(line) for line in lines)
+
+    def flush(self) -> bytes:
+        line, self._pending = self._pending, b""
+        return self._reduce(line)
+
+    @staticmethod
+    def _reduce(line: bytes) -> bytes:
+        if not line.strip():
+            return b""
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return line[:200] + b"\n"  # stays malformed for the parser, bounded
+        if not isinstance(event, dict):
+            return line[:200] + b"\n"
+        kind = event.get("type")
+        kept: dict[str, Any] | None = None
+        message = event.get("message")
+        if kind == "message_end" and isinstance(message, dict) and message.get("role") == "assistant":
+            content = message.get("content")
+            texts = [
+                {"type": "text", "text": block.get("text")}
+                for block in (content if isinstance(content, list) else [])
+                if isinstance(block, dict) and block.get("type") == "text"
+            ]
+            reduced = {"role": "assistant", "content": texts, "usage": message.get("usage"),
+                       "stopReason": message.get("stopReason")}
+            kept = {"type": kind, "message": reduced}
+        elif kind == "tool_execution_start":
+            args = event.get("args")
+            path = args.get("path") if isinstance(args, dict) else None
+            kept = {"type": kind, "toolCallId": event.get("toolCallId"), "toolName": event.get("toolName"),
+                    "args": {"path": path} if isinstance(path, str) else {}}
+        elif kind == "tool_execution_end":
+            kept = {"type": kind, "toolCallId": event.get("toolCallId"), "toolName": event.get("toolName"),
+                    "isError": bool(event.get("isError"))}
+        elif kind == "agent_settled":
+            kept = {"type": kind, "aborted": bool(event.get("aborted"))}
+        return json.dumps(kept).encode("utf-8") + b"\n" if kept is not None else b""
+
+
 def _count(value: object) -> int:
     return value if type(value) is int and 0 <= value <= _MAX else 0
 
