@@ -173,3 +173,8 @@ def test_feature_template_scopes_only_when_files_are_given() -> None:
         BUILTIN_TEMPLATES,
     )
     assert scoped["paths"] == ["pkg", "tests"]
+    spaced = apply_template(
+        {"template": "feature", "vars": {"spec": "SPEC.md", "tests": "tests", "files": "pkg/a.py pkg/b.py\ntests/"}},
+        BUILTIN_TEMPLATES,
+    )
+    assert spaced["paths"] == ["pkg/a.py", "pkg/b.py", "tests/"]

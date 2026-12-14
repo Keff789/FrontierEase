@@ -7,6 +7,7 @@ caches hit) and ends with one ``name: value`` line per variable.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -181,7 +182,8 @@ def _invalid(template: PromptTemplate | None, templates: Mapping[str, PromptTemp
 
 
 def _split(value: str) -> list[str]:
-    return [part.strip() for part in value.split(",") if part.strip()]
+    # Callers separate file lists with commas, spaces or newlines.
+    return [part for part in re.split(r"[,\s]+", value) if part]
 
 
 def apply_template(arguments: Mapping[str, Any], templates: Mapping[str, PromptTemplate]) -> dict[str, Any]:
