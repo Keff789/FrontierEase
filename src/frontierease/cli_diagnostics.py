@@ -15,7 +15,7 @@ from typing import Any, Literal
 from .debug_trace import write_tool_trace
 from .errors import BackendError
 
-CLI_BACKENDS = frozenset({"codex", "opencode"})
+CLI_BACKENDS = frozenset({"codex", "opencode", "pi"})
 CLI_STAGES = frozenset({"agent", "version", "sandbox_probe"})
 CLI_STOP_REASONS = frozenset(
     {

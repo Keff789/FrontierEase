@@ -1,0 +1,162 @@
+"""pi coding agent as a sandboxed worker backend: private model config, fixed arguments, event parsing.
+
+pi runs with a small system prompt and a handful of file tools, so a package costs far fewer worker tokens per
+turn than agents with a large tool catalogue. It runs offline inside the same sandbox as the other CLI backends
+and reaches only the one configured endpoint through the relay.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from .errors import BackendError
+from .telemetry import TaskMetrics
+
+SUPPORTED_PI_VERSION = "1.10.0"
+PI_PROVIDER = "frontierease"
+PI_CLI = Path("node_modules/@earendil-works/pi-coding-agent/dist/cli.js")
+API_KEY_ENV = "INFERSPLICE_ENDPOINT_API_KEY"
+# No shell: the sandbox has no network and checks run server-side, like the other worker backends.
+READ_TOOLS = ("read", "grep", "find", "ls")
+WRITE_TOOLS = (*READ_TOOLS, "edit", "write")
+_MUTATING = frozenset({"edit", "write"})
+_THINKING = frozenset({"off", "minimal", "low", "medium", "high", "xhigh"})
+_MAX = 2**63 - 1
+
+
+def pi_models_config(
+    model_name: str,
+    base_url: str,
+    relay_port: int,
+    *,
+    api_key: bool,
+    context_window: int | None,
+    max_output_tokens: int | None,
+    reasoning: bool,
+) -> dict[str, Any]:
+    """`models.json` with exactly one provider and model, pointed at the in-sandbox relay."""
+    definition: dict[str, Any] = {
+        "id": model_name,
+        "reasoning": reasoning,
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+    }
+    if context_window:
+        definition["contextWindow"] = context_window
+    if max_output_tokens:
+        definition["maxTokens"] = max_output_tokens
+    return {
+        "providers": {
+            PI_PROVIDER: {
+                "baseUrl": f"http://127.0.0.1:{relay_port}" + urlsplit(base_url).path,
+                "api": "openai-completions",
+                # A reference to the single selected credential, never an inline secret.
+                "apiKey": "$" + API_KEY_ENV if api_key else "none",
+                "models": [definition],
+            }
+        }
+    }
+
+
+def pi_arguments(model_name: str, *, write: bool, thinking: str | None) -> list[str]:
+    """One-shot JSON run with only file tools and no project, user or network resources."""
+    argv = [
+        "--print", "--mode", "json", "--no-session", "--offline",
+        "--provider", PI_PROVIDER, "--model", model_name,
+        "--tools", ",".join(WRITE_TOOLS if write else READ_TOOLS),
+        "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes", "--no-mcp",
+        "--no-approve",
+    ]  # fmt: skip
+    if thinking in _THINKING:
+        argv += ["--thinking", thinking]
+    return argv
+
+
+def _count(value: object) -> int:
+    return value if type(value) is int and 0 <= value <= _MAX else 0
+
+
+def parse_pi_output(stdout: str, code: int) -> tuple[str, dict[str, int]]:
+    """Return the final answer and summed usage; classify failures without keeping any transcript text."""
+    assistants: list[dict[str, Any]] = []
+    unrecovered: set[tuple[str, object]] = set()
+    targets: dict[object, tuple[str, object]] = {}
+    settled = aborted = malformed = False
+    for line in stdout.split("\n"):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            malformed = True
+            continue
+        if not isinstance(event, dict):
+            malformed = True
+            continue
+        kind = event.get("type")
+        message = event.get("message")
+        if kind == "message_end" and isinstance(message, dict) and message.get("role") == "assistant":
+            assistants.append(message)
+        elif kind == "tool_execution_start":
+            args = event.get("args")
+            path = args.get("path") if isinstance(args, dict) else None
+            targets[event.get("toolCallId")] = (str(event.get("toolName")), path if isinstance(path, str) else None)
+        elif kind == "tool_execution_end":
+            key = targets.get(event.get("toolCallId"), (str(event.get("toolName")), None))
+            if event.get("isError"):
+                if key[0] in _MUTATING:
+                    unrecovered.add(key)
+            else:
+                # A later successful call of the same tool on the same file recovers an earlier failure.
+                unrecovered.discard(key)
+        elif kind == "agent_settled":
+            settled = True
+            aborted = bool(event.get("aborted"))
+    metrics: dict[str, int] = {}
+    for target, source in (
+        ("input_tokens", "input"),
+        ("output_tokens", "output"),
+        ("cache_read_tokens", "cacheRead"),
+        ("reasoning_tokens", "reasoning"),
+        ("total_tokens", "totalTokens"),
+    ):
+        usage = [m.get("usage") for m in assistants]
+        metrics[target] = min(_MAX, sum(_count(u.get(source)) for u in usage if isinstance(u, dict)))
+    if not assistants:
+        metrics = {}
+
+    def failure(error_code: str, source: str, detail: dict[str, Any] | None = None) -> BackendError:
+        exc = BackendError(
+            error_code,
+            metrics=TaskMetrics(**metrics),  # type: ignore[arg-type]
+            failure_source=source,  # type: ignore[arg-type]
+            agent_version=SUPPORTED_PI_VERSION,
+        )
+        exc.detail = detail
+        return exc
+
+    final = assistants[-1] if assistants else {}
+    reason = final.get("stopReason")
+    content = final.get("content")
+    answer = "".join(
+        block["text"]
+        for block in (content if isinstance(content, list) else [])
+        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+    ).strip()
+    if reason == "length":
+        raise failure("output_limit", "protocol")
+    if code or aborted or reason in ("error", "aborted") or unrecovered:
+        detail: dict[str, Any] = {}
+        if unrecovered:
+            detail["failed_tools"] = sorted({tool for tool, _ in unrecovered})
+        if reason in ("error", "aborted") or aborted:
+            detail["error_event"] = True
+        if code:
+            detail["exit_code"] = code if isinstance(code, int) and -255 <= code <= 255 else None
+        source = "tool_event" if unrecovered else "error_event" if detail.get("error_event") else "exit_status"
+        raise failure("cli_failed", source, detail or None)
+    if malformed or not settled or reason != "stop" or not answer:
+        raise failure("cli_protocol_error", "protocol")
+    return answer, metrics

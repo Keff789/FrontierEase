@@ -18,12 +18,14 @@ import tempfile
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
 from .cli_diagnostics import CLIStreamCapture, observe_cli, tool_error_category
 from .cli_text import final_text
 from .errors import BackendError, CLIFailureSource
+from .pi_backend import API_KEY_ENV as PI_API_KEY_ENV
+from .pi_backend import PI_CLI, SUPPORTED_PI_VERSION, parse_pi_output, pi_arguments, pi_models_config
 from .relay import endpoint_relay as _endpoint_relay
 from .telemetry import TaskMetrics, TaskMetricsValues
 from .worker_cleanup import current_cleanup
@@ -616,10 +618,65 @@ async def _run_agent(
                 argv += ["--variant", model.reasoning_effort]
             if resume_session_id is not None:
                 argv += ["--session", resume_session_id]
+        elif agent.backend == "pi":
+            if endpoint is None or agent.pi_package is None:
+                raise BackendError("backend_unavailable")
+            try:
+                package = agent.pi_package.resolve(strict=True)
+                pi_cli = (package / PI_CLI).resolve(strict=True)
+            except (OSError, RuntimeError):
+                raise BackendError("backend_unavailable") from None
+            if not pi_cli.is_file() or not pi_cli.is_relative_to(package):
+                raise BackendError("backend_unavailable")
+            env.pop("CODEX_HOME", None)
+            env["HOME"] = str(runtime / "home")
+            env["PI_CODING_AGENT_DIR"] = str(runtime / "pi")
+            env["PI_OFFLINE"] = "1"
+            (runtime / "home").mkdir()
+            (runtime / "pi").mkdir()
+            (runtime / "pi" / "models.json").write_text(
+                json.dumps(
+                    pi_models_config(
+                        resolve_model_name(model),
+                        endpoint.base_url,
+                        RELAY_PORT,
+                        api_key=bool(endpoint.api_key),
+                        context_window=model.context_window,
+                        max_output_tokens=model.max_output_tokens,
+                        reasoning=model.thinking == "enabled" or model.reasoning_effort is not None,
+                    )
+                ),
+                encoding="utf-8",
+            )
+            if endpoint.api_key:
+                env[PI_API_KEY_ENV] = endpoint.api_key
+            wrapper = _bwrap_command(executable, workspace, runtime, write, read_only=(package,))
+            with observe_cli(agent.backend, "sandbox_probe") as capture:
+                code, stdout, stderr = await _run_process(
+                    wrapper + ["/bin/true"], cwd=runtime, env=env, timeout=min(timeout, 5), capture=capture
+                )
+                capture.result(code, stdout, stderr)
+                if code:
+                    raise BackendError("sandbox_unavailable")
+            with observe_cli(agent.backend, "version") as capture:
+                code, version, stderr = await _run_process(
+                    wrapper + [executable, str(pi_cli), "--version"],
+                    cwd=runtime, env=env, timeout=min(timeout, 15), capture=capture,
+                )  # fmt: skip
+                capture.result(code, version, stderr)
+                if code or version.strip() != SUPPORTED_PI_VERSION:
+                    raise BackendError("unsupported_cli_version")
+            helper = runtime / "relay.py"
+            helper.write_bytes(Path(__file__).with_name("cli_bridge.py").read_bytes())
+            argv = wrapper + [
+                "/usr/bin/python3", str(helper), str(runtime / "endpoint.sock"), str(RELAY_PORT),
+                executable, str(pi_cli),
+                *pi_arguments(resolve_model_name(model), write=write, thinking=model.reasoning_effort),
+            ]  # fmt: skip
         else:
             raise BackendError("backend_unavailable")
         with observe_cli(agent.backend, "agent") as capture:
-            if agent.backend == "opencode":
+            if agent.backend in ("opencode", "pi"):
                 assert endpoint is not None  # Required and checked in the OpenCode branch above.
                 failure: asyncio.Future[str] = asyncio.get_running_loop().create_future()
                 async with _endpoint_relay(endpoint, runtime, connection_failure=failure):
@@ -640,6 +697,9 @@ async def _run_agent(
                     argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture
                 )
             capture.result(code, stdout, stderr)
+            if agent.backend == "pi":
+                answer, usage = parse_pi_output(stdout, code)
+                return AgentResult(answer, SUPPORTED_PI_VERSION, cast("TaskMetricsValues", usage))
             result = _parse_cli_output(stdout, agent.backend, code, capture_session=native_continuation)
             if resume_session_id is not None and result.session_id != resume_session_id:
                 raise BackendError("opencode_invalid_session")

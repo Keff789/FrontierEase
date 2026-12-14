@@ -283,6 +283,8 @@ class AgentConfig(_CapableRecord):
     acp_allow_write: bool = False
     acp_session_continuation: bool = False
     opencode_session_continuation: bool = False
+    # pi backend: `executable` is the Node.js binary, `pi_package` the npm prefix that holds the pinned pi release.
+    pi_package: Path | None = Field(default=None, repr=False)
     acp_read_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     acp_write_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     models: list[str] = Field(default_factory=list)
@@ -293,6 +295,11 @@ class AgentConfig(_CapableRecord):
     max_parallel: int = Field(default=1, ge=1, le=64)
     allowed_tasks: list[Literal["delegate"]] = Field(default_factory=_default_agent_tasks)
     worker_report_contract: bool | None = None
+
+    @field_validator("pi_package", mode="before")
+    @classmethod
+    def pi_package_path(cls, value: object) -> object:
+        return Path(value) if isinstance(value, str) and value else value
 
     @field_validator("hint")
     @classmethod
@@ -338,6 +345,10 @@ class AgentConfig(_CapableRecord):
     def valid_locality(self) -> AgentConfig:
         if self.opencode_session_continuation and self.backend != "opencode":
             raise ValueError("OpenCode continuation requires the OpenCode backend")
+        if (self.backend == "pi") != (self.pi_package is not None) or (self.backend == "pi" and not self.executable):
+            raise ValueError("The pi backend requires a Node.js executable and pi_package; no other backend takes it")
+        if self.pi_package is not None and not self.pi_package.is_absolute():
+            raise ValueError("pi_package must be an absolute path")
         if AGENT_ROUTES[self.backend].external_only and self.locality != "external":
             raise ValueError("This agent requires explicit external permission")
         if self.backend == "acp":

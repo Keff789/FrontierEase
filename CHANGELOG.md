@@ -4,6 +4,9 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Prompt templates: delegations accept `template` and `vars` instead of a written prompt. Six built-in package kinds (`module`, `tests`, `change`, `fix`, `docs`, `review`) carry the fixed instructions; a template sets `write`, `paths` and the arguments of the `verify` command from its variables. Operators add or replace templates with `prompt_templates`.
+- New worker backend `pi` (pi coding agent, pinned to 1.10.0): small system prompt, file tools only, same sandbox and endpoint relay as OpenCode.
+
 ## [0.6.0] - 2026-12-11
 
 - Isolated write delegations: with `workspace_isolation: "copy"` (profile) or `isolate: true` (per delegation), a write package runs in a private copy under `.frontierease-jobs/` (`node_modules` and `.venv` linked and visible read-only to checks, `.git` left out). The worker and its `verify` check see only that copy, so concurrent packages cannot break each other's checks. After a successful run the changes are applied to files unchanged since the job started; files edited meanwhile are reported as `conflicts`, changes outside `paths` as `skipped`. Failed, unchecked-failed or conflicting work stays in the copy (`kept`), copies older than a day are removed. Default stays `shared`.
