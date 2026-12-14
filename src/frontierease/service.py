@@ -51,6 +51,7 @@ from .feedback import (
 from .scheduler import SharedScheduler
 from .telemetry import TaskMetrics, TaskMetricsValues, TelemetryStore
 from .isolation import ISOLATION_DIR, IsolatedCopy, IsolationError, apply_changes, create_copy, remove_copy
+from .templates import apply_template, render_template, resolve_templates
 from .verification import (
     build_repair_prompt,
     run_verification,
@@ -79,6 +80,8 @@ class OperationArguments(TypedDict, total=False):
     verify: dict[str, Any]
     paths: list[str]
     isolate: bool
+    template: str
+    vars: dict[str, str]
     difficulty: str
     fallback_agent: str
 
@@ -98,7 +101,7 @@ _QUOTA_ERRORS = frozenset({"acp_usage_limited"})
 _NO_FALLBACK = frozenset(
     {
         "external_denied", "workspace_denied", "permission_denied", "model_not_allowed", "agent_unavailable",
-        "invalid_verification", "invalid_paths", "prompt_too_large", "recursive_delegation", "service_closed",
+        "invalid_verification", "invalid_paths", "invalid_template", "prompt_too_large", "recursive_delegation", "service_closed",
         "task_not_allowed", "model_required", "unknown_session_handle",
     }
 )
@@ -290,6 +293,7 @@ class Service:
             SharedScheduler(config.shared_scheduling.state_directory) if config.shared_scheduling else None
         )
         self.telemetry = telemetry
+        self.templates = resolve_templates(config.prompt_templates)
         self.agent_observations = AgentObservations(telemetry.path)
         self._owner_id = secrets.token_hex(32)
         self._active: Counter[str | tuple[str, str]] = Counter()
@@ -493,6 +497,10 @@ class Service:
                 raise BackendError("agent_unavailable")
             validate_verification(args["verify"], self.config, workspace, agent)
 
+    def apply_template(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Validate a templated delegation at submission and fill in what its template implies."""
+        return apply_template(args, self.templates)
+
     def precheck_paths(self, args: dict[str, Any]) -> None:
         """Reject invalid declared paths at submission, before a job is queued."""
         if args.get("paths") is None:
@@ -675,7 +683,7 @@ class Service:
         if self._closed:
             raise BackendError("service_closed")
         if operation == "delegate":
-            return await self._execute_routed(arguments)
+            return await self._execute_routed(cast(OperationArguments, apply_template(arguments, self.templates)))
         return await self._execute_once(operation, arguments)
 
     async def _execute_once(self, operation: str, arguments: OperationArguments) -> dict[str, Any]:
@@ -806,7 +814,7 @@ class Service:
                     outcome += " with this output:\n" + str(verification["output_tail"])[-1500:]
                 next_args = cast(
                     OperationArguments,
-                    {**args, "prompt": _FALLBACK_PREFIX.format(outcome=outcome) + args["prompt"]},
+                    {**args, "prompt": _FALLBACK_PREFIX.format(outcome=outcome) + args.get("prompt", "")},
                 )
                 next_args.pop("session_handle", None)
                 next_args.pop("model", None)
@@ -1038,7 +1046,12 @@ class Service:
             if agent.worker_report_contract is None
             else agent.worker_report_contract
         )
-        prompt = _with_report_contract(args["prompt"], enabled=contract_enabled)
+        if args.get("template") is not None:
+            prompt = render_template(
+                args, self.templates, contract=_WORKER_REPORT_CONTRACT_BODY if contract_enabled else None
+            )
+        else:
+            prompt = _with_report_contract(args["prompt"], enabled=contract_enabled)
         if len(prompt.encode("utf-8")) > cli.MAX_PROMPT_BYTES:
             raise BackendError("prompt_too_large")
         verify_req = (

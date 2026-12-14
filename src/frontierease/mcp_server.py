@@ -6,6 +6,7 @@ import re
 import time
 from importlib.metadata import version
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any, Callable, cast
 
 from jsonschema import Draft202012Validator
@@ -27,6 +28,7 @@ from .feedback import (
     FeedbackDimension,
 )
 from .jobs import JobManager
+from .templates import MAX_VALUE_CHARS, PromptTemplate, describe_templates
 from .service import FeedbackArguments, IssueArguments, OperationArguments, ReviewArguments, Service
 
 IDENTIFIER = {"type": "string", "minLength": 1, "maxLength": 128}
@@ -103,7 +105,11 @@ _REVIEW_COUNT_DIMENSIONS = ("retries", "rework")
 
 
 def _make_tools(
-    agent_ids: list[str], verification_ids: list[str] | None = None, *, routing: bool = False
+    agent_ids: list[str],
+    verification_ids: list[str] | None = None,
+    *,
+    routing: bool = False,
+    templates: Mapping[str, PromptTemplate] | None = None,
 ) -> list[Tool]:
     agent = {**IDENTIFIER, "enum": agent_ids + (["auto"] if routing else [])} if agent_ids else IDENTIFIER.copy()
     delegate_properties: dict[str, Any] = {"agent": agent, **DELEGATE_PROPERTIES}
@@ -127,6 +133,22 @@ def _make_tools(
         delegate_properties["verify"] = {**VERIFY_SCHEMA, "properties": verify_properties}
     else:
         delegate_properties.pop("verify")
+    if templates:
+        delegate_properties["template"] = {
+            **IDENTIFIER,
+            "enum": list(templates),
+            "description": "Package prompt kept by the server; pass vars instead of writing prompt. A template "
+            "sets write, paths and verify args from its vars. name(required;optional): "
+            + describe_templates(templates),
+        }
+        delegate_properties["vars"] = {
+            "type": "object",
+            "additionalProperties": {"type": "string", "minLength": 1, "maxLength": MAX_VALUE_CHARS},
+            "maxProperties": 16,
+            "description": "Template values, kept short: file paths, a spec reference, and in notes only what "
+            "the spec does not say.",
+        }
+    delegation_required = ("agent", "workspace") if templates else ("agent", "workspace", "prompt")
     tools = [
         _tool("list_models", "List configured model IDs, provider routes and supported agents."),
         _tool("list_providers", "List configured providers and API protocols."),
@@ -155,21 +177,21 @@ def _make_tools(
             "delegate",
             "Run a configured coding agent in an approved workspace. Read-only unless write is explicitly enabled.",
             delegate_properties,
-            ("agent", "workspace", "prompt"),
+            delegation_required,
         ),
         _tool(
             "delegate_async",
             "Start a coding delegation and return a job ID immediately. Reuse request_id for safe retries. "
             "Wait with wait_job.",
             {**delegate_properties, "request_id": IDENTIFIER},
-            ("agent", "workspace", "prompt"),
+            delegation_required,
         ),
         _tool(
             "delegate_blocking",
             "Submit and block for a compact job result. Reuse request_id on the same connection. "
             "A caller-wait timeout leaves the job running.",
             {**delegate_properties, "request_id": IDENTIFIER, "wait_timeout_seconds": WAIT_TIMEOUT},
-            ("agent", "workspace", "prompt"),
+            delegation_required,
         ),
         _tool(
             "wait_job",
@@ -203,6 +225,10 @@ def _make_tools(
         ),
     ]
 
+    if templates:
+        for tool in tools:
+            if tool.name in _DELEGATION_TOOLS:
+                tool.inputSchema["anyOf"] = [{"required": ["prompt"]}, {"required": ["template", "vars"]}]
     feedback_tool = _tool(
         "report_feedback",
         "Record caller evaluation or bounded feedback for a finished local task. "
@@ -286,15 +312,15 @@ def _delegate_description(
 
 
 INSTRUCTIONS = (
-    "Delegate only large coherent packages with scope and an acceptance check; do small or medium changes yourself. "
-    "Choose workers by hints and observations in the delegate description. Use list_agents only if needed. "
+    "Delegate only large coherent packages with scope and an acceptance check; do smaller changes yourself. "
+    "Choose workers by the delegate description's hints. Use list_agents only if needed. "
     "Data policy: allow_external only for non-confidential workspaces; operator-approved agents need none. "
     "Never delegate to a worker using your own client or subscription. Before coding, split large work into "
     "whole modules with their tests, start them with delegate_async (agent auto picks a free worker; "
-    "declare paths), integrate meanwhile, then wait_jobs once "
+    "declare paths; prefer template+vars to a prompt), integrate meanwhile, then wait_jobs once "
     "(delegate_blocking if nothing else is left); "
     "never poll. Verify with one deterministic check (verify, if offered) and the diff; read files only where a check "
-    "fails; never redo the worker's work; no recursive delegation or uncontrolled retries. Workers may lack a shell. "
+    "fails; never redo the worker's work; no recursive delegation or blind retries. Workers may lack a shell. "
     "After substantial delegated work call review_task once."
 )
 
@@ -315,6 +341,7 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
         list(agents),
         sorted(service.config.verification_commands),
         routing=any(agent.routing in ("standard", "strong") for agent in agents.values()),
+        templates=getattr(service, "templates", None),
     )
     validators = {tool.name: Draft202012Validator(tool.inputSchema) for tool in tools}
 
@@ -356,6 +383,9 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
             elif name == "report_issue":
                 result = service.report_issue(cast(IssueArguments, arguments))
             elif name in {"delegate_async", "delegate_blocking"}:
+                expand = getattr(service, "apply_template", None)
+                if expand is not None:
+                    arguments = expand(arguments)
                 for check in ("precheck_paths", "precheck_verification"):
                     precheck = getattr(service, check, None)
                     if precheck is not None:
@@ -388,6 +418,8 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
             result = {"ok": False, "error": {"code": exc.code}}
             if exc.code == "invalid_verification" and name in _DELEGATION_TOOLS:
                 result["error"]["verify_rules"] = service.verification_rules()
+            if exc.code == "invalid_template" and exc.detail:
+                result["error"]["detail"] = exc.detail
         except Exception:
             result = {"ok": False, "error": {"code": "internal_error"}}
         return CallToolResult(
