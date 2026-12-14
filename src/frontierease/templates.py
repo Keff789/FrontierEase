@@ -64,6 +64,25 @@ BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
         path_vars=("module", "tests"),
         verify_vars=("tests",),
     ),
+    "feature": PromptTemplate(
+        summary="implement everything a spec describes, with tests; for workers that run tests themselves",
+        body=(
+            "Implement a complete feature in this workspace.\n"
+            "- `spec` names the specification. Implement everything it describes, exactly: public names, "
+            "signatures, behaviour, validation and error types. Replace existing stubs in place. Work through the "
+            "parts in dependency order.\n"
+            "- For each code module write a test file with the project's test framework: at least one test per "
+            "rule of its part of the spec, including edge cases and every specified error. Write the documentation "
+            "the spec asks for, with examples that really run.\n"
+            "- `tests` names the tests that must pass. If you have a shell, run them and fix failures until they "
+            "pass; do not stop at the first green module.\n"
+            "- `files`, if given, lists everything you may change (comma-separated).\n" + _COMMON
+        ),
+        required=("spec", "tests"),
+        optional=("files",),
+        path_vars=("files",),
+        verify_vars=("tests",),
+    ),
     "tests": PromptTemplate(
         summary="write tests for existing code",
         body=(

@@ -4,7 +4,7 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
-- Prompt templates: delegations accept `template` and `vars` instead of a written prompt. Six built-in package kinds (`module`, `tests`, `change`, `fix`, `docs`, `review`) carry the fixed instructions; a template sets `write`, `paths` and the arguments of the `verify` command from its variables. Operators add or replace templates with `prompt_templates`.
+- Prompt templates: delegations accept `template` and `vars` instead of a written prompt. Seven built-in package kinds (`module`, `feature`, `tests`, `change`, `fix`, `docs`, `review`) carry the fixed instructions; a template sets `write`, `paths` and the arguments of the `verify` command from its variables. Operators add or replace templates with `prompt_templates`.
 - New worker backend `pi` (pi coding agent, pinned to 1.10.0): small system prompt, file tools only, same sandbox and endpoint relay as OpenCode. Opt-in per agent: a shell inside the sandbox (`pi_shell`, `pi_tool_paths`), session continuation (`pi_session_continuation`) and workspace context files (`pi_context_files`). The endpoint credential stays outside the sandbox.
 
 ## [0.6.0] - 2026-12-11

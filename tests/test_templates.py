@@ -160,3 +160,16 @@ def test_tool_schema_offers_templates_instead_of_a_prompt() -> None:
     plain = {tool.name: tool for tool in _make_tools(["worker"], ["pytest"])}
     assert "template" not in plain["delegate"].inputSchema["properties"]
     assert plain["delegate"].inputSchema["required"] == ["agent", "workspace", "prompt"]
+
+
+def test_feature_template_scopes_only_when_files_are_given() -> None:
+    whole = apply_template(
+        {"template": "feature", "vars": {"spec": "SPEC.md", "tests": "tests"}, "verify": {"command": "pytest"}},
+        BUILTIN_TEMPLATES,
+    )
+    assert whole["write"] is True and "paths" not in whole and whole["verify"]["args"] == ["tests"]
+    scoped = apply_template(
+        {"template": "feature", "vars": {"spec": "SPEC.md", "tests": "tests", "files": "pkg, tests"}},
+        BUILTIN_TEMPLATES,
+    )
+    assert scoped["paths"] == ["pkg", "tests"]
