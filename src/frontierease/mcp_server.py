@@ -75,6 +75,12 @@ DELEGATE_PROPERTIES = {
         "description": "Write packages: work in a private copy and apply the changes afterwards to files unchanged "
         "since the start; conflicts are reported. Default from the operator profile.",
     },
+    "peer_review": {
+        "type": "boolean",
+        "description": "Write packages: after the acceptance check, a fresh read-only session of the same agent "
+        "reviews the changed files against the spec once; real defects go back to the worker once. "
+        "Default from the agent profile.",
+    },
     **CAPABILITIES,
 }
 

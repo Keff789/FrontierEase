@@ -311,6 +311,9 @@ class AgentConfig(_CapableRecord):
     max_parallel: int = Field(default=1, ge=1, le=64)
     allowed_tasks: list[Literal["delegate"]] = Field(default_factory=_default_agent_tasks)
     worker_report_contract: bool | None = None
+    # Peer review: before a write package returns, a fresh read-only session of this agent reviews the changes
+    # against the spec once; real defects go back to the worker. A call's peer_review argument overrides this.
+    peer_review: bool = False
 
     @field_validator("pi_package", mode="before")
     @classmethod

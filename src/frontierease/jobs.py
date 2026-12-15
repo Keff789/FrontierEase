@@ -321,6 +321,9 @@ class JobManager:
             if isolation.get("kept"):
                 compact["kept"] = isolation["kept"]
             result["isolation"] = compact
+        if "peer_review" in response:
+            # Peer review status and defect count, kept compact like the verification block.
+            result["peer_review"] = response["peer_review"]
         if "task_id" in response:
             result["task_id"] = response["task_id"]
         if "session_handle" in response:
