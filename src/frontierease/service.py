@@ -1048,6 +1048,9 @@ class Service:
             if agent.worker_report_contract is None
             else agent.worker_report_contract
         )
+        if args.get("template") is not None and not write:
+            # A read-only template's answer is the deliverable; a CHANGED/CHECKS block would replace it.
+            contract_enabled = False
         if args.get("template") is not None:
             prompt = render_template(
                 args, self.templates, contract=_WORKER_REPORT_CONTRACT_BODY if contract_enabled else None

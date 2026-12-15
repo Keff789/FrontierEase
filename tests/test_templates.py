@@ -188,3 +188,21 @@ def test_explore_is_read_only_and_spec_writes_only_its_file() -> None:
     assert raised.value.code == "invalid_template"
     spec = apply_template({"template": "spec", "vars": {"brief": "b", "file": "SPEC.md"}}, BUILTIN_TEMPLATES)
     assert spec["write"] is True and spec["paths"] == ["SPEC.md"]
+
+
+async def test_read_only_template_answer_reaches_the_caller_whole(tmp_path: Path, monkeypatch) -> None:
+    service, workspace = _service(tmp_path)
+    prompts: list[str] = []
+
+    async def runner(_agent: Any, prompt: str, *_args: Any, **_kwargs: Any) -> AgentResult:
+        prompts.append(prompt)
+        return AgentResult("Q1 config.py:27 DEFAULT_LISTEN = 127.0.0.1:8765\nQ2 not found", "1.0", {})
+
+    monkeypatch.setattr("frontierease.cli.run_agent", runner)
+    jobs = JobManager.for_service(service)
+    job = await jobs.submit(
+        {"agent": "coder", "workspace": str(workspace), "template": "explore", "vars": {"question": "where?"}}
+    )
+    result = await jobs.wait(job["job_id"], timeout_seconds=10)
+    assert "CHANGED:" not in prompts[0]
+    assert result["summary"] == "Q1 config.py:27 DEFAULT_LISTEN = 127.0.0.1:8765\nQ2 not found"
