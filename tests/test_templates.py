@@ -178,3 +178,13 @@ def test_feature_template_scopes_only_when_files_are_given() -> None:
         BUILTIN_TEMPLATES,
     )
     assert spaced["paths"] == ["pkg/a.py", "pkg/b.py", "tests/"]
+
+
+def test_explore_is_read_only_and_spec_writes_only_its_file() -> None:
+    explore = apply_template({"template": "explore", "vars": {"question": "where is X set?"}}, BUILTIN_TEMPLATES)
+    assert not explore.get("write") and "paths" not in explore
+    with pytest.raises(BackendError) as raised:
+        apply_template({"template": "explore", "vars": {"question": "q"}, "write": True}, BUILTIN_TEMPLATES)
+    assert raised.value.code == "invalid_template"
+    spec = apply_template({"template": "spec", "vars": {"brief": "b", "file": "SPEC.md"}}, BUILTIN_TEMPLATES)
+    assert spec["write"] is True and spec["paths"] == ["SPEC.md"]
