@@ -115,6 +115,7 @@ async def endpoint_relay(
     runtime: Path,
     *,
     connection_failure: asyncio.Future[str] | None = None,
+    inject_authorization: bool = False,
 ) -> AsyncIterator[Path]:
     """Stream one framed request per connection to a fixed, scoped destination.
 
@@ -202,9 +203,13 @@ async def endpoint_relay(
                             length = int(value)
                             if length > MAX_REQUEST_BYTES:
                                 raise ValueError("Relay request exceeds limit")
+                        if key == b"authorization" and inject_authorization:
+                            continue  # the sandboxed agent holds no credential; the relay adds it below
                         if key not in _HOP_HEADERS and key != b"host":
                             headers.append((name, value))
                     headers += [(b"Host", parsed.netloc.encode("ascii")), (b"Connection", b"close")]
+                    if inject_authorization and endpoint.api_key:
+                        headers.append((b"Authorization", b"Bearer " + endpoint.api_key.encode("utf-8")))
 
                     body_sent_at = asyncio.get_running_loop().time()
 

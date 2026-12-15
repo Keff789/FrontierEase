@@ -4,6 +4,13 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
+- Prompt templates: delegations accept `template` and `vars` instead of a written prompt. Seven built-in package kinds (`module`, `feature`, `tests`, `change`, `fix`, `docs`, `review`) carry the fixed instructions; a template sets `write`, `paths` and the arguments of the `verify` command from its variables. Operators add or replace templates with `prompt_templates`.
+- New worker backend `pi` (pi coding agent, pinned to 1.10.0): small system prompt, file tools only, same sandbox and endpoint relay as OpenCode. Opt-in per agent: a shell inside the sandbox (`pi_shell`, `pi_tool_paths`), session continuation (`pi_session_continuation`) and workspace context files (`pi_context_files`). The endpoint credential stays outside the sandbox.
+- New template `feature` and instructions for workers that run tests themselves: the caller delegates a whole job as one package instead of splitting it into modules. In the XL benchmark (seven modules, tests, README) one `feature` package to a pi worker with a shell cut the caller's output tokens from 9.9k to about 4k and the wall time from 1351 s to 396-550 s; module templates alone cut them to 7.4k.
+- File lists in template variables may be separated by commas, spaces or newlines.
+
 ## [0.6.0] - 2026-12-11
 
 - Isolated write delegations: with `workspace_isolation: "copy"` (profile) or `isolate: true` (per delegation), a write package runs in a private copy under `.frontierease-jobs/` (`node_modules` and `.venv` linked and visible read-only to checks, `.git` left out). The worker and its `verify` check see only that copy, so concurrent packages cannot break each other's checks. After a successful run the changes are applied to files unchanged since the job started; files edited meanwhile are reported as `conflicts`, changes outside `paths` as `skipped`. Failed, unchecked-failed or conflicting work stays in the copy (`kept`), copies older than a day are removed. Default stays `shared`.

@@ -18,12 +18,13 @@ import tempfile
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
 from .cli_diagnostics import CLIStreamCapture, observe_cli, tool_error_category
 from .cli_text import final_text
 from .errors import BackendError, CLIFailureSource
+from .pi_backend import PI_CLI, PI_SESSION_ID, SUPPORTED_PI_VERSION, PiStreamFilter, parse_pi_output, pi_arguments, pi_models_config
 from .relay import endpoint_relay as _endpoint_relay
 from .telemetry import TaskMetrics, TaskMetricsValues
 from .worker_cleanup import current_cleanup
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
 
 MAX_OUTPUT_BYTES = 2 * 1024 * 1024
 MAX_PROMPT_BYTES = 256 * 1024
+MAX_RAW_STREAM_BYTES = 256 * 1024 * 1024
 SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 SUPPORTED_CODEX_VERSION = "0.172.0"
 SUPPORTED_OPENCODE_VERSION = "1.2.21"
@@ -115,6 +117,7 @@ async def _run_process(
     timeout: float,
     stdin: str = "",
     capture: CLIStreamCapture | None = None,
+    stdout_filter: PiStreamFilter | None = None,
 ) -> tuple[int, str, str]:
     """Run argv directly with bounded pipes, a deadline, and group cleanup."""
     if os.name != "posix" or not math.isfinite(timeout) or timeout <= 0:
@@ -146,13 +149,23 @@ async def _run_process(
     async def read(stream: asyncio.StreamReader, name: Literal["stdout", "stderr"]) -> str:
         nonlocal total
         chunks: list[bytes] = []
+        reduce = stdout_filter if name == "stdout" else None
+        raw = 0
         while chunk := await stream.read(16384):
+            if reduce is not None:
+                # A verbose native stream is reduced before it counts; the raw stream keeps its own generous bound.
+                raw += len(chunk)
+                if raw > MAX_RAW_STREAM_BYTES:
+                    raise BackendError("cli_output_limit")
+                chunk = reduce(chunk)
             total += len(chunk)
             if capture is not None:
                 capture.feed(name, chunk)
             if total > MAX_OUTPUT_BYTES:
                 raise BackendError("cli_output_limit")
             chunks.append(chunk)
+        if reduce is not None:
+            chunks.append(reduce.flush())
         if capture is not None:
             capture.eof(name)
         return b"".join(chunks).decode("utf-8", errors="replace")
@@ -446,6 +459,11 @@ def _linked_dependency_dirs(workspace: Path) -> list[Path]:
     return targets
 
 
+def native_session_pattern(agent: AgentConfig) -> re.Pattern[str]:
+    """Shape of the session IDs the agent's own conversation store uses."""
+    return PI_SESSION_ID if agent.backend == "pi" else OPENCODE_SESSION_ID
+
+
 def _opencode_state_directory(path: Path, workspace: Path) -> Path:
     """Accept only the selected private conversation directory, outside the workspace."""
     try:
@@ -490,14 +508,14 @@ async def _run_agent(
                 agent, model, prompt, workspace, write, timeout, resume_session_id=resume_session_id
             )
         return await run_local_acp(agent, model, prompt, workspace, write, timeout)
-    native_continuation = agent.backend == "opencode" and agent.opencode_session_continuation
+    native_continuation = agent.native_continuation
     if opencode_data_directory is not None and not native_continuation:
         raise BackendError("opencode_continuation_disabled")
     if native_continuation and opencode_data_directory is None:
         raise BackendError("opencode_session_state_required")
     if resume_session_id is not None and not native_continuation:
         raise BackendError("acp_continuation_required")
-    if resume_session_id is not None and not OPENCODE_SESSION_ID.fullmatch(resume_session_id):
+    if resume_session_id is not None and not native_session_pattern(agent).fullmatch(resume_session_id):
         raise BackendError("opencode_invalid_session")
     executable = _executable(agent)
     env = _environment()
@@ -616,15 +634,92 @@ async def _run_agent(
                 argv += ["--variant", model.reasoning_effort]
             if resume_session_id is not None:
                 argv += ["--session", resume_session_id]
+        elif agent.backend == "pi":
+            if endpoint is None or agent.pi_package is None:
+                raise BackendError("backend_unavailable")
+            try:
+                package = agent.pi_package.resolve(strict=True)
+                pi_cli = (package / PI_CLI).resolve(strict=True)
+            except (OSError, RuntimeError):
+                raise BackendError("backend_unavailable") from None
+            if not pi_cli.is_file() or not pi_cli.is_relative_to(package):
+                raise BackendError("backend_unavailable")
+            env.pop("CODEX_HOME", None)
+            env["HOME"] = str(runtime / "home")
+            env["PI_CODING_AGENT_DIR"] = str(runtime / "pi")
+            env["PI_OFFLINE"] = "1"
+            (runtime / "home").mkdir()
+            (runtime / "pi").mkdir()
+            (runtime / "pi" / "models.json").write_text(
+                json.dumps(
+                    pi_models_config(
+                        resolve_model_name(model),
+                        endpoint.base_url,
+                        RELAY_PORT,
+                        context_window=model.context_window,
+                        max_output_tokens=model.max_output_tokens,
+                        reasoning=model.thinking == "enabled" or model.reasoning_effort is not None,
+                    )
+                ),
+                encoding="utf-8",
+            )
+            try:
+                tool_paths = [path.resolve(strict=True) for path in agent.pi_tool_paths]
+            except (OSError, RuntimeError):
+                raise BackendError("backend_unavailable") from None
+            if any(not path.is_dir() or path == Path("/") for path in tool_paths):
+                raise BackendError("backend_unavailable")
+            if agent.pi_shell:
+                # The shell sees no credential (the relay adds it outside) and only these extra tools.
+                env["PATH"] = ":".join([str(path / "bin") for path in tool_paths if (path / "bin").is_dir()] + [SAFE_PATH])
+            wrapper = _bwrap_command(executable, workspace, runtime, write, read_only=(package, *tool_paths))
+            if opencode_data_directory is not None:
+                opencode_data_directory = _opencode_state_directory(opencode_data_directory, workspace)
+                wrapper[-1:-1] = ["--bind", str(opencode_data_directory), str(opencode_data_directory)]
+            with observe_cli(agent.backend, "sandbox_probe") as capture:
+                code, stdout, stderr = await _run_process(
+                    wrapper + ["/bin/true"], cwd=runtime, env=env, timeout=min(timeout, 5), capture=capture
+                )
+                capture.result(code, stdout, stderr)
+                if code:
+                    raise BackendError("sandbox_unavailable")
+            with observe_cli(agent.backend, "version") as capture:
+                code, version, stderr = await _run_process(
+                    wrapper + [executable, str(pi_cli), "--version"],
+                    cwd=runtime, env=env, timeout=min(timeout, 15), capture=capture,
+                )  # fmt: skip
+                capture.result(code, version, stderr)
+                if code or version.strip() != SUPPORTED_PI_VERSION:
+                    raise BackendError("unsupported_cli_version")
+            helper = runtime / "relay.py"
+            helper.write_bytes(Path(__file__).with_name("cli_bridge.py").read_bytes())
+            argv = wrapper + [
+                "/usr/bin/python3", str(helper), str(runtime / "endpoint.sock"), str(RELAY_PORT),
+                executable, str(pi_cli),
+                *pi_arguments(
+                    resolve_model_name(model),
+                    write=write,
+                    thinking=model.reasoning_effort,
+                    shell=agent.pi_shell,
+                    context_files=agent.pi_context_files,
+                    session_dir=opencode_data_directory,
+                    resume=resume_session_id,
+                ),
+            ]  # fmt: skip
         else:
             raise BackendError("backend_unavailable")
         with observe_cli(agent.backend, "agent") as capture:
-            if agent.backend == "opencode":
+            if agent.backend in ("opencode", "pi"):
                 assert endpoint is not None  # Required and checked in the OpenCode branch above.
                 failure: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-                async with _endpoint_relay(endpoint, runtime, connection_failure=failure):
+                async with _endpoint_relay(
+                    endpoint, runtime, connection_failure=failure, inject_authorization=agent.backend == "pi"
+                ):
                     run = asyncio.create_task(
-                        _run_process(argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture)
+                        _run_process(
+                            argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture,
+                            stdout_filter=PiStreamFilter() if agent.backend == "pi" else None,
+                        )  # fmt: skip
                     )
                     try:
                         await asyncio.wait((run, failure), return_when=asyncio.FIRST_COMPLETED)
@@ -640,6 +735,18 @@ async def _run_agent(
                     argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture
                 )
             capture.result(code, stdout, stderr)
+            if agent.backend == "pi":
+                answer, usage, pi_session = parse_pi_output(stdout, code)
+                if native_continuation and (
+                    pi_session is None or (resume_session_id is not None and pi_session != resume_session_id)
+                ):
+                    raise BackendError("opencode_invalid_session")
+                return AgentResult(
+                    answer,
+                    SUPPORTED_PI_VERSION,
+                    cast("TaskMetricsValues", usage),
+                    session_id=pi_session if native_continuation else None,
+                )
             result = _parse_cli_output(stdout, agent.backend, code, capture_session=native_continuation)
             if resume_session_id is not None and result.session_id != resume_session_id:
                 raise BackendError("opencode_invalid_session")

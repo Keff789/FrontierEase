@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
 
-AgentBackend = Literal["codex", "opencode", "acp"]
+AgentBackend = Literal["codex", "opencode", "acp", "pi"]
 ProviderProtocol = Literal["openai-compatible", "cli"]
 
 
@@ -24,6 +24,7 @@ AGENT_ROUTES = MappingProxyType(
         "codex": AgentRoute(uses_model_endpoint=False, external_only=True),
         "opencode": AgentRoute(uses_model_endpoint=True),
         "acp": AgentRoute(uses_model_endpoint=False),
+        "pi": AgentRoute(uses_model_endpoint=True),
     }
 )
 

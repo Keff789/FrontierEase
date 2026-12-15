@@ -34,7 +34,7 @@ class VerifyRequest:
 
 def supports_session_continuation(agent: AgentConfig) -> bool:
     """Return whether the configured agent can continue a session for repair."""
-    return (agent.backend == "opencode" and agent.opencode_session_continuation) or (
+    return agent.native_continuation or (
         agent.backend == "acp" and agent.acp_session_continuation
     )
 

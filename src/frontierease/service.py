@@ -51,6 +51,7 @@ from .feedback import (
 from .scheduler import SharedScheduler
 from .telemetry import TaskMetrics, TaskMetricsValues, TelemetryStore
 from .isolation import ISOLATION_DIR, IsolatedCopy, IsolationError, apply_changes, create_copy, remove_copy
+from .templates import apply_template, render_template, resolve_templates
 from .verification import (
     build_repair_prompt,
     run_verification,
@@ -79,6 +80,8 @@ class OperationArguments(TypedDict, total=False):
     verify: dict[str, Any]
     paths: list[str]
     isolate: bool
+    template: str
+    vars: dict[str, str]
     difficulty: str
     fallback_agent: str
 
@@ -98,7 +101,7 @@ _QUOTA_ERRORS = frozenset({"acp_usage_limited"})
 _NO_FALLBACK = frozenset(
     {
         "external_denied", "workspace_denied", "permission_denied", "model_not_allowed", "agent_unavailable",
-        "invalid_verification", "invalid_paths", "prompt_too_large", "recursive_delegation", "service_closed",
+        "invalid_verification", "invalid_paths", "invalid_template", "prompt_too_large", "recursive_delegation", "service_closed",
         "task_not_allowed", "model_required", "unknown_session_handle",
     }
 )
@@ -290,6 +293,7 @@ class Service:
             SharedScheduler(config.shared_scheduling.state_directory) if config.shared_scheduling else None
         )
         self.telemetry = telemetry
+        self.templates = resolve_templates(config.prompt_templates)
         self.agent_observations = AgentObservations(telemetry.path)
         self._owner_id = secrets.token_hex(32)
         self._active: Counter[str | tuple[str, str]] = Counter()
@@ -493,6 +497,10 @@ class Service:
                 raise BackendError("agent_unavailable")
             validate_verification(args["verify"], self.config, workspace, agent)
 
+    def apply_template(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Validate a templated delegation at submission and fill in what its template implies."""
+        return apply_template(args, self.templates)
+
     def precheck_paths(self, args: dict[str, Any]) -> None:
         """Reject invalid declared paths at submission, before a job is queued."""
         if args.get("paths") is None:
@@ -675,7 +683,7 @@ class Service:
         if self._closed:
             raise BackendError("service_closed")
         if operation == "delegate":
-            return await self._execute_routed(arguments)
+            return await self._execute_routed(cast(OperationArguments, apply_template(arguments, self.templates)))
         return await self._execute_once(operation, arguments)
 
     async def _execute_once(self, operation: str, arguments: OperationArguments) -> dict[str, Any]:
@@ -806,7 +814,7 @@ class Service:
                     outcome += " with this output:\n" + str(verification["output_tail"])[-1500:]
                 next_args = cast(
                     OperationArguments,
-                    {**args, "prompt": _FALLBACK_PREFIX.format(outcome=outcome) + args["prompt"]},
+                    {**args, "prompt": _FALLBACK_PREFIX.format(outcome=outcome) + args.get("prompt", "")},
                 )
                 next_args.pop("session_handle", None)
                 next_args.pop("model", None)
@@ -1038,7 +1046,12 @@ class Service:
             if agent.worker_report_contract is None
             else agent.worker_report_contract
         )
-        prompt = _with_report_contract(args["prompt"], enabled=contract_enabled)
+        if args.get("template") is not None:
+            prompt = render_template(
+                args, self.templates, contract=_WORKER_REPORT_CONTRACT_BODY if contract_enabled else None
+            )
+        else:
+            prompt = _with_report_contract(args["prompt"], enabled=contract_enabled)
         if len(prompt.encode("utf-8")) > cli.MAX_PROMPT_BYTES:
             raise BackendError("prompt_too_large")
         verify_req = (
@@ -1048,7 +1061,7 @@ class Service:
         )
         paths = resolve_declared_paths(args.get("paths"), workspace, write)
         async with self._admit(limits, workspace, write, provider=model.provider, paths=paths):
-            native = agent.backend == "opencode" and agent.opencode_session_continuation
+            native = agent.native_continuation
             scope = self._session_scope(args, agent, model, endpoint)
             continuation = self._claim_session(args, agent, model, scope=scope)
             resume_session_id = continuation.session_id if continuation is not None else None
@@ -1268,7 +1281,7 @@ class Service:
             "model": model.model_dump(mode="json"),
             "provider": self.config.providers[model.provider].model_dump(mode="json"),
         }
-        if agent.backend == "opencode" and agent.opencode_session_continuation:
+        if agent.native_continuation:
             data["endpoint"] = self.config.endpoints[model.endpoint].model_dump(mode="json") if model.endpoint else None
             data["resolved_endpoint"] = asdict(endpoint) if endpoint is not None else None
             data["resolved_model"] = resolve_model_name(model)
@@ -1328,7 +1341,7 @@ class Service:
     ) -> _Continuation | None:
         if "session_handle" not in args:
             return None
-        native = agent.backend == "opencode" and agent.opencode_session_continuation
+        native = agent.native_continuation
         if not native and (agent.backend != "acp" or not agent.acp_session_continuation):
             raise BackendError("acp_continuation_disabled")
         handle = args["session_handle"]
@@ -1354,10 +1367,10 @@ class Service:
         data_directory: Path | None = None,
         scope: str | None = None,
     ) -> str | None:
-        native = agent.backend == "opencode" and agent.opencode_session_continuation
+        native = agent.native_continuation
         if not native and (not agent.acp_session_continuation or session_id is None):
             return None
-        if native and (not isinstance(session_id, str) or not cli.OPENCODE_SESSION_ID.fullmatch(session_id)):
+        if native and (not isinstance(session_id, str) or not cli.native_session_pattern(agent).fullmatch(session_id)):
             raise BackendError("opencode_invalid_session")
         if not isinstance(session_id, str) or not 1 <= len(session_id.encode("utf-8")) <= 4096:
             raise BackendError("acp_invalid_session")

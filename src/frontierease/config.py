@@ -283,6 +283,16 @@ class AgentConfig(_CapableRecord):
     acp_allow_write: bool = False
     acp_session_continuation: bool = False
     opencode_session_continuation: bool = False
+    # pi backend: `executable` is the Node.js binary, `pi_package` the npm prefix that holds the pinned pi release.
+    pi_package: Path | None = Field(default=None, repr=False)
+    # pi harness features, all off by default. `pi_shell` adds the bash tool inside the sandbox (no network, only
+    # the workspace writable); `pi_tool_paths` are directories mounted read-only for it, and those with a `bin`
+    # folder (a virtualenv with the test runner) are put on its PATH. `pi_context_files` lets pi read the
+    # workspace's AGENTS.md or CLAUDE.md.
+    pi_shell: bool = False
+    pi_session_continuation: bool = False
+    pi_context_files: bool = False
+    pi_tool_paths: list[Path] = Field(default_factory=list, max_length=8, repr=False)
     acp_read_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     acp_write_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     models: list[str] = Field(default_factory=list)
@@ -293,6 +303,28 @@ class AgentConfig(_CapableRecord):
     max_parallel: int = Field(default=1, ge=1, le=64)
     allowed_tasks: list[Literal["delegate"]] = Field(default_factory=_default_agent_tasks)
     worker_report_contract: bool | None = None
+
+    @field_validator("pi_package", mode="before")
+    @classmethod
+    def pi_package_path(cls, value: object) -> object:
+        return Path(value) if isinstance(value, str) and value else value
+
+    @field_validator("pi_tool_paths", mode="before")
+    @classmethod
+    def pi_tool_path_list(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        paths = [Path(item) if isinstance(item, (str, Path)) and str(item) else None for item in value]
+        if any(path is None or not path.is_absolute() or path == Path("/") for path in paths):
+            raise ValueError("pi_tool_paths must be absolute directories other than /")
+        return paths
+
+    @property
+    def native_continuation(self) -> bool:
+        """Whether the agent keeps its own conversation state that a later turn can resume."""
+        return (self.backend == "opencode" and self.opencode_session_continuation) or (
+            self.backend == "pi" and self.pi_session_continuation
+        )
 
     @field_validator("hint")
     @classmethod
@@ -338,6 +370,14 @@ class AgentConfig(_CapableRecord):
     def valid_locality(self) -> AgentConfig:
         if self.opencode_session_continuation and self.backend != "opencode":
             raise ValueError("OpenCode continuation requires the OpenCode backend")
+        if (self.backend == "pi") != (self.pi_package is not None) or (self.backend == "pi" and not self.executable):
+            raise ValueError("The pi backend requires a Node.js executable and pi_package; no other backend takes it")
+        if self.backend != "pi" and (
+            self.pi_shell or self.pi_session_continuation or self.pi_context_files or self.pi_tool_paths
+        ):
+            raise ValueError("pi settings require the pi backend")
+        if self.pi_package is not None and not self.pi_package.is_absolute():
+            raise ValueError("pi_package must be an absolute path")
         if AGENT_ROUTES[self.backend].external_only and self.locality != "external":
             raise ValueError("This agent requires explicit external permission")
         if self.backend == "acp":
@@ -388,6 +428,28 @@ class SharedSchedulingConfig(_Record):
                 _identifier(name)
                 if len(groups) != len(set(groups)) or any(group not in self.group_limits for group in groups):
                     raise ValueError("Invalid scheduling group assignment")
+        return self
+
+
+class PromptTemplateConfig(_Record):
+    """Operator-defined package prompt; callers pass its name and variable values instead of a full prompt."""
+
+    summary: str = Field(min_length=1, max_length=120)
+    body: str = Field(min_length=1, max_length=4000)
+    required: list[str] = Field(min_length=1, max_length=8)
+    optional: list[str] = Field(default_factory=list, max_length=8)
+    # Variables naming the package's files (default `paths`) and the arguments of the caller's `verify` command.
+    path_vars: list[str] = Field(default_factory=list, max_length=8)
+    verify_vars: list[str] = Field(default_factory=list, max_length=8)
+    write: bool = True
+
+    @model_validator(mode="after")
+    def valid_variables(self) -> PromptTemplateConfig:
+        names = self.required + self.optional
+        if len(set(names)) != len(names) or any(re.fullmatch(r"[a-z][a-z0-9_]{0,31}", name) is None for name in names):
+            raise ValueError("Template variables must be unique lower-case identifiers")
+        if set(self.path_vars + self.verify_vars) - set(names):
+            raise ValueError("path_vars and verify_vars must name template variables")
         return self
 
 
@@ -501,6 +563,8 @@ class AppConfig(_Record):
     job_cleanup_timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
     worker_report_contract: bool = True
     verification_commands: dict[str, VerificationCommand] = Field(default_factory=dict)
+    # Added to the built-in package prompt templates; an entry replaces a built-in of the same name.
+    prompt_templates: dict[str, PromptTemplateConfig] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
@@ -568,7 +632,10 @@ class AppConfig(_Record):
             state = shared.state_directory.resolve()
             if any(state.is_relative_to(workspace.resolve()) for workspace in self.workspaces):
                 raise ValueError("Keep scheduling state outside approved workspaces")
-        for registry in (self.providers, self.endpoints, self.models, self.agents, self.verification_commands):
+        for registry in (
+            self.providers, self.endpoints, self.models, self.agents, self.verification_commands,
+            self.prompt_templates,
+        ):
             for key in registry:
                 _identifier(key)
         approved_workspaces = [workspace.resolve() for workspace in self.workspaces]
