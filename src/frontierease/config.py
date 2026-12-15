@@ -298,6 +298,9 @@ class AgentConfig(_CapableRecord):
     # worker with `worker_stalled` so the fallback chain takes over early instead of waiting for the full timeout.
     pi_stall_test_runs: int | None = Field(default=None, ge=2, le=50)
     pi_stall_seconds: int | None = Field(default=None, ge=30, le=3600)
+    # Observation masking: the number of most recent tool results always kept intact; older large ones are
+    # replaced with a one-line note in blocks of this many, so the cached prompt prefix changes rarely.
+    pi_mask_tool_results: int | None = Field(default=None, ge=4, le=200)
     acp_read_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     acp_write_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     models: list[str] = Field(default_factory=list)
@@ -384,6 +387,7 @@ class AgentConfig(_CapableRecord):
             or self.pi_tool_paths
             or self.pi_stall_test_runs is not None
             or self.pi_stall_seconds is not None
+            or self.pi_mask_tool_results is not None
         ):
             raise ValueError("pi settings require the pi backend")
         if self.pi_stall_test_runs is not None and not self.pi_shell:
