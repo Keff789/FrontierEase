@@ -76,8 +76,12 @@ def pi_arguments(
     context_files: bool = False,
     session_dir: Path | None = None,
     resume: str | None = None,
+    mask_extension: Path | None = None,
 ) -> list[str]:
-    """One-shot JSON run with file tools (and a shell if enabled) and no user, extension or network resources."""
+    """One-shot JSON run with file tools (and a shell if enabled) and no user, extension or network resources.
+
+    Only an explicit `mask_extension` path is loaded despite `--no-extensions`; nothing else is discovered.
+    """
     tools = (*(WRITE_TOOLS if write else READ_TOOLS), *(("bash",) if shell else ()))
     argv = [
         "--print", "--mode", "json", "--offline",
@@ -95,6 +99,8 @@ def pi_arguments(
             argv += ["--session", resume]
     if thinking in _THINKING:
         argv += ["--thinking", thinking]
+    if mask_extension is not None:
+        argv += ["-e", str(mask_extension)]
     return argv
 
 
