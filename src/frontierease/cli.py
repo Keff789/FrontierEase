@@ -118,6 +118,7 @@ async def _run_process(
     stdin: str = "",
     capture: CLIStreamCapture | None = None,
     stdout_filter: PiStreamFilter | None = None,
+    stall_seconds: float | None = None,
 ) -> tuple[int, str, str]:
     """Run argv directly with bounded pipes, a deadline, and group cleanup."""
     if os.name != "posix" or not math.isfinite(timeout) or timeout <= 0:
@@ -151,13 +152,27 @@ async def _run_process(
         chunks: list[bytes] = []
         reduce = stdout_filter if name == "stdout" else None
         raw = 0
-        while chunk := await stream.read(16384):
+        while True:
+            if name == "stdout" and stall_seconds is not None:
+                # Silent stdout beyond the operator's stall budget stops the worker early for the fallback chain.
+                try:
+                    chunk = await asyncio.wait_for(stream.read(16384), stall_seconds)
+                except asyncio.TimeoutError:
+                    raise BackendError(
+                        "worker_stalled", detail={"reason": "no_output", "seconds": int(stall_seconds)}
+                    ) from None
+            else:
+                chunk = await stream.read(16384)
+            if not chunk:
+                break
             if reduce is not None:
                 # A verbose native stream is reduced before it counts; the raw stream keeps its own generous bound.
                 raw += len(chunk)
                 if raw > MAX_RAW_STREAM_BYTES:
                     raise BackendError("cli_output_limit")
                 chunk = reduce(chunk)
+                if reduce.stalled is not None:
+                    raise BackendError("worker_stalled", detail=dict(reduce.stalled))
             total += len(chunk)
             if capture is not None:
                 capture.feed(name, chunk)
@@ -718,7 +733,8 @@ async def _run_agent(
                     run = asyncio.create_task(
                         _run_process(
                             argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture,
-                            stdout_filter=PiStreamFilter() if agent.backend == "pi" else None,
+                            stdout_filter=PiStreamFilter(agent.pi_stall_test_runs) if agent.backend == "pi" else None,
+                            stall_seconds=agent.pi_stall_seconds if agent.backend == "pi" else None,
                         )  # fmt: skip
                     )
                     try:

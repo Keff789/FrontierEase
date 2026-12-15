@@ -25,6 +25,12 @@ WRITE_TOOLS = (*READ_TOOLS, "edit", "write")
 _MUTATING = frozenset({"edit", "write"})
 _THINKING = frozenset({"off", "minimal", "low", "medium", "high", "xhigh"})
 _MAX = 2**63 - 1
+_TEST_SUMMARY = re.compile(r"\b(?:no tests ran|\d+ (?:failed|errors?|passed))\b")
+_TEST_COUNTS = (
+    ("failed", re.compile(r"\b(\d+) failed\b")),
+    ("errors", re.compile(r"\b(\d+) errors?\b")),
+    ("passed", re.compile(r"\b(\d+) passed\b")),
+)
 PI_SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
@@ -99,8 +105,13 @@ class PiStreamFilter:
     whole file contents. Unfiltered, a normal package exceeds the bounded output capture.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, stall_test_runs: int | None = None) -> None:
         self._pending = b""
+        # Stall detection (opt-in): consecutive shell test runs that did not lower the best failure count.
+        self.stall_test_runs = stall_test_runs
+        self.stalled: dict[str, Any] | None = None
+        self._best_failed: int | None = None
+        self._streak = 0
 
     def __call__(self, chunk: bytes) -> bytes:
         *lines, self._pending = (self._pending + chunk).split(b"\n")
@@ -110,8 +121,7 @@ class PiStreamFilter:
         line, self._pending = self._pending, b""
         return self._reduce(line)
 
-    @staticmethod
-    def _reduce(line: bytes) -> bytes:
+    def _reduce(self, line: bytes) -> bytes:
         if not line.strip():
             return b""
         try:
@@ -143,9 +153,54 @@ class PiStreamFilter:
         elif kind == "tool_execution_end":
             kept = {"type": kind, "toolCallId": event.get("toolCallId"), "toolName": event.get("toolName"),
                     "isError": bool(event.get("isError"))}
+            if event.get("toolName") == "bash":
+                tests = _pytest_summary(_tool_result_text(event.get("result")))
+                if tests is not None:
+                    kept["tests"] = tests
+                    self._observe_tests(tests["failed"])
         elif kind == "agent_settled":
             kept = {"type": kind, "aborted": bool(event.get("aborted"))}
         return json.dumps(kept).encode("utf-8") + b"\n" if kept is not None else b""
+
+    def _observe_tests(self, failures: int) -> None:
+        """Track progress across shell test runs; a streak without improvement marks the worker stalled."""
+        if self.stall_test_runs is None or self.stalled is not None:
+            return
+        best = self._best_failed
+        if best is None or failures < best:
+            self._best_failed = failures
+            self._streak = 0
+        elif failures == 0:
+            self._streak = 0
+        else:
+            self._streak += 1
+            if self._streak >= self.stall_test_runs:
+                self.stalled = {"reason": "no_test_progress", "best_failed": best}
+
+
+def _tool_result_text(result: object) -> str:
+    """Concatenate the text blocks of a tool result; other shapes contribute nothing."""
+    content = result.get("content") if isinstance(result, dict) else None
+    return "\n".join(
+        block["text"]
+        for block in (content if isinstance(content, list) else [])
+        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+    )
+
+
+def _pytest_summary(text: str) -> dict[str, int] | None:
+    """Reduce the last pytest summary line in a shell result to bounded counts; None means no test ran."""
+    line = None
+    for candidate in text.splitlines():
+        if _TEST_SUMMARY.search(candidate):
+            line = candidate
+    if line is None:
+        return None
+    counts: dict[str, int] = {}
+    for name, pattern in _TEST_COUNTS:
+        match = pattern.search(line)
+        counts[name] = min(int(match.group(1)), _MAX) if match else 0
+    return {"failed": min(counts["failed"] + counts["errors"], _MAX), "passed": counts["passed"]}
 
 
 def _count(value: object) -> int:
