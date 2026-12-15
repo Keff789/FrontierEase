@@ -80,6 +80,7 @@ class OperationArguments(TypedDict, total=False):
     verify: dict[str, Any]
     paths: list[str]
     isolate: bool
+    peer_review: bool
     template: str
     vars: dict[str, str]
     difficulty: str
@@ -108,8 +109,18 @@ _NO_FALLBACK = frozenset(
 
 
 MAX_DECLARED_PATHS = 64
+# Peer review bounds: how much of the diff the reviewer sees and how many defect lines may go back to the worker.
+MAX_REVIEW_FILES = 20
+MAX_REVIEW_DEFECTS = 15
+# The reviewer already knows the check passed; anything else is noise in a review of a passing package.
+_PEER_REVIEW_NOTES = "The acceptance check already passed; report only defects against the spec or clear bugs."
+_PEER_REVIEW_FIX = (
+    "A reviewer found these possible defects. Fix the real ones, ignore false alarms, keep the tests passing."
+)
 # Changes outside a package's paths are named only so the caller notices concurrent work; a short sample suffices.
 MAX_OUTSIDE_PATHS = 10
+# Unapplied deletions named in an isolation report; the total still tells the caller the real count.
+MAX_UNAPPLIED_DELETIONS = 10
 # Failures after which the files are not worth checking: nothing ran, or the deadline is already spent.
 _NO_VERIFY_AFTER_FAILURE = frozenset(
     {"timeout", "timed_out", "backend_timeout", "task_timeout", "queue_timeout", "service_closed",
@@ -224,6 +235,14 @@ def _merge_agent_metrics(first: TaskMetricsValues, second: TaskMetricsValues) ->
         else:
             merged[key] = value
     return merged  # type: ignore[return-value]
+
+
+def _review_defects(reply: str) -> list[str]:
+    """Defect lines (``path:line problem``) of a peer review reply; ``no defects`` and prose count as none."""
+    text = reply.strip()
+    if text.lower() == "no defects":
+        return []
+    return [line.strip() for line in text.splitlines() if line.strip() and ":" in line][:MAX_REVIEW_DEFECTS]
 
 
 def _make_group_writable(workspace: Path, files: Any) -> None:
@@ -864,6 +883,7 @@ class Service:
         changes_out: dict[str, Any] = {}
         verification_out: dict[str, Any] = {}
         verification_metrics: dict[str, Any] = {}
+        peer_review_out: dict[str, Any] = {}
         session_handle = None
         try:
             if any(
@@ -906,6 +926,7 @@ class Service:
                         changes_out=changes_out,
                         verification_out=verification_out,
                         verification_metrics=verification_metrics,
+                        peer_review_out=peer_review_out,
                         confidential=confidential,
                     )
                 output = result.text
@@ -986,8 +1007,12 @@ class Service:
             response["capability_match"] = capability_match
         if changes_out:
             response["changes"] = changes_out
+        if operation == "delegate" and not arguments.get("write", False):
+            response["read_only"] = True
         if verification_out:
             response["verification"] = verification_out
+        if peer_review_out:
+            response["peer_review"] = peer_review_out
         if session_handle is not None:
             response["session_handle"] = session_handle
             self._handle_workflow[session_handle] = workflow_id or record.task_id
@@ -1013,6 +1038,7 @@ class Service:
         changes_out: dict[str, Any] | None = None,
         verification_out: dict[str, Any] | None = None,
         verification_metrics: dict[str, Any] | None = None,
+        peer_review_out: dict[str, Any] | None = None,
         confidential: bool = False,
     ) -> tuple[cli.AgentResult, str | None]:
         if not agent or not agent.enabled:
@@ -1046,6 +1072,9 @@ class Service:
             if agent.worker_report_contract is None
             else agent.worker_report_contract
         )
+        if args.get("template") is not None and not write:
+            # A read-only template's answer is the deliverable; a CHANGED/CHECKS block would replace it.
+            contract_enabled = False
         if args.get("template") is not None:
             prompt = render_template(
                 args, self.templates, contract=_WORKER_REPORT_CONTRACT_BODY if contract_enabled else None
@@ -1060,6 +1089,8 @@ class Service:
             else None
         )
         paths = resolve_declared_paths(args.get("paths"), workspace, write)
+        # A call's peer_review overrides the agent profile; the profile turns it on for every write package.
+        peer_review_enabled = bool(args["peer_review"]) if "peer_review" in args else agent.peer_review
         async with self._admit(limits, workspace, write, provider=model.provider, paths=paths):
             native = agent.native_continuation
             scope = self._session_scope(args, agent, model, endpoint)
@@ -1076,8 +1107,10 @@ class Service:
                 self._native_inflight.add(data_directory)
             started = time.perf_counter()
             before_snapshot = await _safe_snapshot(workspace) if write else None
+            # A pi worker with a shell can modify or delete any file through bash, so it always writes in a
+            # private copy: neither the profile default nor isolate: false may share the real workspace.
             isolate = (
-                bool(args.get("isolate", self.config.workspace_isolation == "copy"))
+                (bool(args.get("isolate", self.config.workspace_isolation == "copy")) or agent.pi_shell)
                 and write
                 and changes_out is not None
             )
@@ -1093,13 +1126,15 @@ class Service:
             work_dir = copy.path if copy is not None else workspace
             succeeded = False
 
-            async def _invoke_worker(worker_prompt: str, resume_id: str | None) -> cli.AgentResult:
+            async def _invoke_worker(
+                worker_prompt: str, resume_id: str | None, worker_write: bool = write
+            ) -> cli.AgentResult:
                 if data_directory is not None:
                     run = cli.run_agent(
                         agent,
                         worker_prompt,
                         work_dir,
-                        write,
+                        worker_write,
                         model,
                         timeout,
                         endpoint=endpoint,
@@ -1107,13 +1142,15 @@ class Service:
                         opencode_data_directory=data_directory,
                     )
                 elif resume_id is None:
-                    run = cli.run_agent(agent, worker_prompt, work_dir, write, model, timeout, endpoint=endpoint)
+                    run = cli.run_agent(
+                        agent, worker_prompt, work_dir, worker_write, model, timeout, endpoint=endpoint
+                    )
                 else:
                     run = cli.run_agent(
                         agent,
                         worker_prompt,
                         work_dir,
-                        write,
+                        worker_write,
                         model,
                         timeout,
                         endpoint=endpoint,
@@ -1191,6 +1228,72 @@ class Service:
                     if verification_metrics is not None:
                         verification_metrics["verification_ms"] = round(total_verification_ms, 3)
                         verification_metrics["repair_attempts"] = repair_attempts_used
+                if peer_review_enabled and (
+                    verify_req is None or (verification_out or {}).get("status") == "passed"
+                ):
+                    # A fresh read-only session of the same agent reviews the changes against the spec once
+                    # before the package returns; only counts reach the caller, never the review transcript.
+                    peer: dict[str, Any] = {}
+                    review_files: list[str] = []
+                    if write and supports_session_continuation(agent) and result.session_id is not None:
+                        after_review = await _safe_snapshot(work_dir)
+                        if (
+                            before_snapshot is not None
+                            and after_review is not None
+                            and after_review.files is not None
+                        ):
+                            reviewed = diff_workspace_changes(before_snapshot, after_review)
+                            if reviewed.files is not None:
+                                review_files = [
+                                    item.path
+                                    for item in reviewed.files
+                                    if paths is None or _in_scope(workspace, item.path, paths)
+                                ][:MAX_REVIEW_FILES]
+                    if not review_files:
+                        peer["status"] = "skipped"
+                    else:
+                        review_vars: dict[str, str] = {"files": ",".join(review_files), "notes": _PEER_REVIEW_NOTES}
+                        used_template = self.templates.get(args["template"]) if "template" in args else None
+                        if used_template is not None and "spec" in used_template.variables:
+                            spec_value = (args.get("vars") or {}).get("spec")
+                            if isinstance(spec_value, str) and spec_value.strip():
+                                review_vars["spec"] = spec_value
+                        review_prompt = render_template(
+                            {"template": "review", "vars": review_vars}, self.templates
+                        )
+                        try:
+                            review = await _invoke_worker(review_prompt, None, False)
+                        except (BackendError, TimeoutError):
+                            # A failing review run must not fail the package: keep the original result.
+                            peer["status"] = "review_failed"
+                        else:
+                            result = replace(result, metrics=_merge_agent_metrics(result.metrics, review.metrics))
+                            defects = _review_defects(review.text)
+                            if defects:
+                                fix_prompt = _with_report_contract(
+                                    "\n".join(defects) + "\n\n" + _PEER_REVIEW_FIX, enabled=contract_enabled
+                                )
+                                fix = await _invoke_worker(fix_prompt, result.session_id, write)
+                                result = replace(
+                                    result, metrics=_merge_agent_metrics(result.metrics, fix.metrics)
+                                )
+                                peer["status"] = "fixed"
+                                peer["defects"] = len(defects)
+                                if verify_req is not None:
+                                    # The fix turn may have broken the accepted work: check it again, like the
+                                    # repair path does, and let a failed re-check mark the fix as failed.
+                                    ver = await run_verification(verify_req, work_dir)
+                                    total_verification_ms += float(ver["duration_ms"])
+                                    if verification_out is not None:
+                                        verification_out.update(ver)
+                                    if verification_metrics is not None:
+                                        verification_metrics["verification_ms"] = round(total_verification_ms, 3)
+                                    if ver["status"] != "passed":
+                                        peer["status"] = "fix_failed"
+                            else:
+                                peer.update(status="clean", defects=0)
+                    if peer_review_out is not None:
+                        peer_review_out.update(peer)
                 succeeded = verification_out is None or verification_out.get("status") != "failed"
                 return result, handle
             except (TimeoutError, BackendError) as exc:
@@ -1255,9 +1358,20 @@ class Service:
         def allowed(path: str) -> bool:
             return paths is None or _in_scope(workspace, path, paths)
 
+        def deletion_allowed(path: str) -> bool:
+            # A deletion reaches the workspace only when the package declared exactly that file path;
+            # a declared directory is not enough, and without declared paths nothing is deleted.
+            return paths is not None and (workspace / path).resolve(strict=False) in paths
+
         base = {path: entry.sha256 for path, entry in (before.files or {}).items()}
-        result = await asyncio.to_thread(apply_changes, copy, files, base, allowed=allowed)
+        result = await asyncio.to_thread(
+            apply_changes, copy, files, base, allowed=allowed, deletion_allowed=deletion_allowed
+        )
         report: dict[str, Any] = {"mode": "copy", **result.to_dict()}
+        if result.deletions_not_applied:
+            report["deletions_not_applied"] = list(result.deletions_not_applied[:MAX_UNAPPLIED_DELETIONS])
+            if len(result.deletions_not_applied) > MAX_UNAPPLIED_DELETIONS:
+                report["deletions_not_applied_total"] = len(result.deletions_not_applied)
         if self.config.workspace_group_writable and result.applied:
             applied = set(result.applied)
             await asyncio.to_thread(

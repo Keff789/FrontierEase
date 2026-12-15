@@ -31,6 +31,8 @@ from .jobs import JobManager
 from .templates import MAX_VALUE_CHARS, PromptTemplate, describe_templates
 from .service import FeedbackArguments, IssueArguments, OperationArguments, ReviewArguments, Service
 
+MAX_BATCH = 10
+
 IDENTIFIER = {"type": "string", "minLength": 1, "maxLength": 128}
 PROMPT = {"type": "string", "minLength": 1, "maxLength": 65536}
 BOOL = {"type": "boolean", "default": False}
@@ -72,6 +74,12 @@ DELEGATE_PROPERTIES = {
         "type": "boolean",
         "description": "Write packages: work in a private copy and apply the changes afterwards to files unchanged "
         "since the start; conflicts are reported. Default from the operator profile.",
+    },
+    "peer_review": {
+        "type": "boolean",
+        "description": "Write packages: after the acceptance check, a fresh read-only session of the same agent "
+        "reviews the changed files against the spec once; real defects go back to the worker once. "
+        "Default from the agent profile.",
     },
     **CAPABILITIES,
 }
@@ -147,6 +155,18 @@ def _make_tools(
             "maxProperties": 16,
             "description": "Template values, kept short: file paths, a spec reference, and in notes only what "
             "the spec does not say.",
+        }
+        delegate_properties["batch"] = {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": {"type": "string", "minLength": 1, "maxLength": MAX_VALUE_CHARS},
+                "maxProperties": 16,
+            },
+            "minItems": 1,
+            "maxItems": MAX_BATCH,
+            "description": "With template: start one package per vars object in a single call; every other "
+            "argument applies to each. Each package uses top-level vars overridden by its own item.",
         }
     delegation_required = ("agent", "workspace") if templates else ("agent", "workspace", "prompt")
     tools = [
@@ -228,7 +248,11 @@ def _make_tools(
     if templates:
         for tool in tools:
             if tool.name in _DELEGATION_TOOLS:
-                tool.inputSchema["anyOf"] = [{"required": ["prompt"]}, {"required": ["template", "vars"]}]
+                tool.inputSchema["anyOf"] = [
+                    {"required": ["prompt"]},
+                    {"required": ["template", "vars"]},
+                    {"required": ["template", "batch"]},
+                ]
     feedback_tool = _tool(
         "report_feedback",
         "Record caller evaluation or bounded feedback for a finished local task. "
@@ -312,17 +336,44 @@ def _delegate_description(
 
 
 INSTRUCTIONS = (
-    "Delegate only large coherent packages with scope and an acceptance check; do smaller changes yourself. "
+    "Delegate only large coherent packages with an acceptance check; do smaller changes yourself. "
     "Choose workers by the delegate description's hints. Use list_agents only if needed. "
-    "Data policy: allow_external only for non-confidential workspaces; operator-approved agents need none. "
-    "Never delegate to a worker using your own client or subscription. Plan packages first: the "
-    "whole job as one package for a worker that runs tests itself, else whole modules with their tests. Start "
-    "them with delegate_async (agent auto; template+vars, not a prompt; with verify), then wait_jobs once "
+    "Data policy: allow_external only for non-confidential workspaces; approved agents need none. "
+    "Never use your own client or subscription for a worker. Plan packages first: the "
+    "whole job as one package for a self-testing worker, else whole modules with their tests. Start "
+    "them with delegate_async (agent auto; template+vars, not a prompt; with verify; several packages of one "
+    "template: one batch call), then wait_jobs once "
     "(delegate_blocking if nothing is left); "
-    "never poll. Verify with one deterministic check (verify, if offered) and the diff; read files only where a check "
+    "never poll. Verify with one deterministic check and the diff; read files only where a check "
     "fails; never redo the worker's work; no recursive delegation or blind retries. Workers may lack a shell. "
     "After substantial delegated work call review_task once."
 )
+
+
+def _batch_packages(arguments: dict[str, Any]) -> list[dict[str, Any]]:
+    """Turn a batched delegation into one argument dict per package.
+
+    Shared top-level ``vars`` are overridden by each item; every other argument (except ``batch``, ``paths``,
+    ``request_id`` and ``wait_timeout_seconds``) is copied to each package; ``request_id`` becomes ``f"{id}:{i}"``.
+    A top-level ``paths`` with ``batch`` is rejected: each package derives its own paths from its vars.
+    """
+    if "paths" in arguments:
+        raise BackendError("invalid_arguments")
+    shared = arguments.get("vars") or {}
+    request_id = arguments.get("request_id")
+    base = {
+        key: value
+        for key, value in arguments.items()
+        if key not in {"batch", "vars", "paths", "request_id", "wait_timeout_seconds"}
+    }
+    packages: list[dict[str, Any]] = []
+    for index, item in enumerate(arguments["batch"]):
+        package = dict(base)
+        package["vars"] = {**shared, **item}
+        if request_id is not None:
+            package["request_id"] = f"{request_id}:{index}"
+        packages.append(package)
+    return packages
 
 
 def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[dict[str, Any], Any]:
@@ -384,18 +435,46 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
                 result = service.report_issue(cast(IssueArguments, arguments))
             elif name in {"delegate_async", "delegate_blocking"}:
                 expand = getattr(service, "apply_template", None)
-                if expand is not None:
-                    arguments = expand(arguments)
-                for check in ("precheck_paths", "precheck_verification"):
-                    precheck = getattr(service, check, None)
-                    if precheck is not None:
-                        precheck(arguments)
-                operation_arguments = arguments.copy()
-                request_id = operation_arguments.pop("request_id", None)
-                wait_timeout = operation_arguments.pop("wait_timeout_seconds", None)
-                result = await manager.submit(cast(OperationArguments, operation_arguments), request_id=request_id)
-                if name == "delegate_blocking":
-                    result = await manager.wait(result["job_id"], timeout_seconds=wait_timeout)
+                prechecks = [getattr(service, check, None) for check in ("precheck_paths", "precheck_verification")]
+
+                def _prepare(package: dict[str, Any]) -> dict[str, Any]:
+                    expanded = expand(package) if expand is not None else dict(package)
+                    for precheck in prechecks:
+                        if precheck is not None:
+                            precheck(expanded)
+                    return expanded
+
+                if "batch" in arguments:
+                    packages = _batch_packages(arguments)
+                    # All-or-nothing: expand and precheck every package before submitting any.
+                    prepared = []
+                    for index, package in enumerate(packages):
+                        try:
+                            prepared.append(_prepare(package))
+                        except BackendError as exc:
+                            exc.detail = {**(exc.detail or {}), "item": index}
+                            raise
+                    wait_timeout = arguments.get("wait_timeout_seconds")
+                    submitted = []
+                    for expanded in prepared:
+                        operation_arguments = expanded.copy()
+                        request_id = operation_arguments.pop("request_id", None)
+                        submitted.append(
+                            await manager.submit(cast(OperationArguments, operation_arguments), request_id=request_id)
+                        )
+                    job_ids = [entry["job_id"] for entry in submitted]
+                    if name == "delegate_blocking":
+                        result = await manager.wait_many(job_ids, timeout_seconds=wait_timeout)
+                    else:
+                        result = {"ok": True, "jobs": submitted, "job_ids": job_ids}
+                else:
+                    arguments = _prepare(arguments)
+                    operation_arguments = arguments.copy()
+                    request_id = operation_arguments.pop("request_id", None)
+                    wait_timeout = operation_arguments.pop("wait_timeout_seconds", None)
+                    result = await manager.submit(cast(OperationArguments, operation_arguments), request_id=request_id)
+                    if name == "delegate_blocking":
+                        result = await manager.wait(result["job_id"], timeout_seconds=wait_timeout)
             elif name == "wait_job":
                 result = await manager.wait(arguments["job_id"], timeout_seconds=arguments.get("timeout_seconds"))
             elif name == "wait_jobs":

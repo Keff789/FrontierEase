@@ -30,3 +30,98 @@ python3 scripts/setup_claude.py --remove
 ~~~
 
 This was checked with Claude Code 2.1.334 using a temporary profile, a synthetic provider and the actual installed MCP server. In a deterministic 600-second experiment, the official client made one MCP tool call and two synthetic model requests, one before and one after the wait. No model request or tool polling occurred during the wait. Live validation used separate synthetic workspaces and the official cached authentication. The Antigravity result completed and passed an independent file check. The OpenCode/Qwen result passed the file check but reported a task timeout after the final streaming response did not complete. Official documentation supports user instructions at ~/.claude/CLAUDE.md. [Claude Code memory guide](https://code.claude.com/docs/en/memory)
+
+## Delegation features since 0.7
+
+### Template: explore
+
+A read-only template that answers a question about the workspace with `path:line` references. The answer is returned whole (up to 3000 characters) without a report contract.
+
+~~~json
+{
+  "agent": "auto",
+  "workspace": "/srv/project",
+  "template": "explore",
+  "vars": {"question": "Where is the retry logic for the scheduler?"}
+}
+~~~
+
+### Template: spec
+
+A write template where the worker drafts a specification file from a short brief, so the caller does not write it.
+
+~~~json
+{
+  "agent": "auto",
+  "workspace": "/srv/project",
+  "template": "spec",
+  "vars": {"brief": "Rate limiter with sliding window", "file": "docs/rate-limit-spec.md"}
+}
+~~~
+
+### Batch argument
+
+`delegate_async` and `delegate_blocking` accept a `batch` array of 1–10 vars objects for one template, starting one package per item in a single call. Each package inherits top-level `vars`, overridden by its own item.
+
+~~~json
+{
+  "agent": "auto",
+  "workspace": "/srv/project",
+  "template": "module",
+  "vars": {"spec": "docs/spec.md"},
+  "batch": [
+    {"module": "src/auth.py", "tests": "tests/test_auth.py"},
+    {"module": "src/cache.py", "tests": "tests/test_cache.py"}
+  ]
+}
+~~~
+
+### Pi stall detection
+
+`AgentConfig` fields `pi_stall_test_runs` (2–50, requires `pi_shell`) and `pi_stall_seconds` (30–3600) stop a stalled worker early with error code `worker_stalled`, letting the fallback chain take over instead of waiting for the full timeout.
+
+~~~yaml
+agents:
+  pi-main:
+    backend: pi
+    executable: /usr/bin/node
+    pi_package: /opt/pi
+    pi_shell: true
+    pi_stall_test_runs: 4
+    pi_stall_seconds: 120
+~~~
+
+### Peer review (experimental)
+
+Off by default. In the XL benchmark it found and fixed defects but doubled the wall time and did not catch missing test files, because it reviews only changed files.
+
+The `peer_review` argument on a delegation (or `AgentConfig.peer_review: true` for all write packages) adds a read-only review session after the acceptance check. The result contains a `peer_review` field: `clean`, `fixed`, `fix_failed`, `skipped`, or `review_failed`.
+
+~~~json
+{
+  "agent": "auto",
+  "workspace": "/srv/project",
+  "template": "module",
+  "vars": {"module": "src/handlers.py", "tests": "tests/test_handlers.py", "spec": "docs/spec.md"},
+  "peer_review": true
+}
+~~~
+
+### Pi mask tool results (experimental)
+
+Off by default. A single XL run showed no measurable token saving yet.
+
+`AgentConfig.pi_mask_tool_results` (4–200) enables a pi extension that replaces old tool output over 800 characters with a one-line note, block-wise, to keep the cached prompt prefix stable.
+
+~~~yaml
+agents:
+  pi-main:
+    backend: pi
+    executable: /usr/bin/node
+    pi_package: /opt/pi
+    pi_mask_tool_results: 8
+~~~
+
+### Safety: private copy with pi_shell
+
+Agents with `pi_shell: true` always write in a private copy regardless of `isolate` or `workspace_isolation`. Deletions from the copy are applied only for exactly declared file paths; undeclared deletions are reported as `deletions_not_applied`. Pi diagnostics (on failure) list the last 20 tool calls as file paths or first bash words.

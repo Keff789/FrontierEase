@@ -7,7 +7,7 @@ import math
 import re
 import time
 from collections import Counter, deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -53,11 +53,13 @@ CLI_FINISH_KINDS = frozenset(
     {"stop", "tool-calls", "length", "content-filter", "error", "turn.completed", "turn.failed", "other"}
 )
 CLI_TOOL_STATES = frozenset({"completed", "error", "running", "pending", "other"})
-CLI_TOOL_EVENT_STATES = CLI_TOOL_STATES | {"recovered"}
+# "ran" is pi's shape: a call that started, with a tool detail (path or first command word) instead of a category.
+CLI_TOOL_EVENT_STATES = CLI_TOOL_STATES | {"recovered", "ran"}
 CLI_STDERR_SHAPES = frozenset({"empty", "text", "json", "mixed", "unavailable"})
 MAX_COUNTER = 2**31 - 1
 MAX_LINE_BYTES = 2 * 1024 * 1024
 MAX_RECENT_TOOLS = 32
+MAX_TOOL_DETAIL = 512
 TOOL_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
 TOOL_ERROR_PATTERNS = {
     name: re.compile(pattern, re.IGNORECASE)
@@ -107,8 +109,17 @@ def _validate_recent_tools(value: object) -> tuple[ToolEvent, ...] | None:
             (tool is not None and _tool_name(tool) is None)
             or not isinstance(status, str)
             or status not in CLI_TOOL_EVENT_STATES
-            or (category is not None and (not isinstance(category, str) or category not in TOOL_ERROR_CATEGORIES))
         ):
+            raise ValueError("Invalid recent CLI tool")
+        if status == "ran":
+            # The third field carries a sanitized tool detail, not an error category.
+            if (
+                not isinstance(category, str)
+                or len(category) > MAX_TOOL_DETAIL
+                or any(ord(char) < 32 or ord(char) == 127 for char in category)
+            ):
+                raise ValueError("Invalid recent CLI tool")
+        elif category is not None and (not isinstance(category, str) or category not in TOOL_ERROR_CATEGORIES):
             raise ValueError("Invalid recent CLI tool")
         events.append((tool, status, category))
     return tuple(events)
@@ -328,6 +339,13 @@ class CLIStreamCapture:
         self._seen.add(stream)
         self._eof.add(stream)
 
+    def record_pi_tools(self, calls: Iterable[tuple[str, str]]) -> None:
+        """Record pi tool calls (name, detail) seen by the stream filter, as started-with-detail events."""
+        for name, detail in calls:
+            text = detail if isinstance(detail, str) else ""
+            text = "".join(char for char in text if 32 <= ord(char) != 127)[:MAX_TOOL_DETAIL]
+            self._recent_tools.append((_tool_name(name), "ran", text))
+
     def result(self, code: int, stdout: str, stderr: str) -> None:
         self.return_code = code
         # Supports deterministic executor fixtures without replacing real pipe
@@ -383,8 +401,17 @@ class CLIStreamCapture:
 
 
 @contextmanager
-def observe_cli(backend: str, stage: str) -> Iterator[CLIStreamCapture]:
-    """Emit one observation into the existing task capture, including aborts."""
+def observe_cli(
+    backend: str,
+    stage: str,
+    *,
+    recent_tools: Callable[[], Iterable[tuple[str, str]]] | None = None,
+) -> Iterator[CLIStreamCapture]:
+    """Emit one observation into the existing task capture, including aborts.
+
+    ``recent_tools`` is polled once at exit: pi tracks its tool calls in the stream filter rather than in the
+    event protocol the capture parses, so timeout and cancellation observations still carry them.
+    """
     from .diagnostics import record_cli
 
     capture = CLIStreamCapture(backend, stage)
@@ -407,4 +434,6 @@ def observe_cli(backend: str, stage: str) -> Iterator[CLIStreamCapture]:
             reason = "cancelled" if isinstance(exc, asyncio.CancelledError) else "unknown"
         raise
     finally:
+        if recent_tools is not None:
+            capture.record_pi_tools(recent_tools())
         record_cli(capture.snapshot(reason))

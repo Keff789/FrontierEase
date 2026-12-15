@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, replace
+from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
@@ -118,6 +119,7 @@ async def _run_process(
     stdin: str = "",
     capture: CLIStreamCapture | None = None,
     stdout_filter: PiStreamFilter | None = None,
+    stall_seconds: float | None = None,
 ) -> tuple[int, str, str]:
     """Run argv directly with bounded pipes, a deadline, and group cleanup."""
     if os.name != "posix" or not math.isfinite(timeout) or timeout <= 0:
@@ -151,13 +153,27 @@ async def _run_process(
         chunks: list[bytes] = []
         reduce = stdout_filter if name == "stdout" else None
         raw = 0
-        while chunk := await stream.read(16384):
+        while True:
+            if name == "stdout" and stall_seconds is not None:
+                # Silent stdout beyond the operator's stall budget stops the worker early for the fallback chain.
+                try:
+                    chunk = await asyncio.wait_for(stream.read(16384), stall_seconds)
+                except asyncio.TimeoutError:
+                    raise BackendError(
+                        "worker_stalled", detail={"reason": "no_output", "seconds": int(stall_seconds)}
+                    ) from None
+            else:
+                chunk = await stream.read(16384)
+            if not chunk:
+                break
             if reduce is not None:
                 # A verbose native stream is reduced before it counts; the raw stream keeps its own generous bound.
                 raw += len(chunk)
                 if raw > MAX_RAW_STREAM_BYTES:
                     raise BackendError("cli_output_limit")
                 chunk = reduce(chunk)
+                if reduce.stalled is not None:
+                    raise BackendError("worker_stalled", detail=dict(reduce.stalled))
             total += len(chunk)
             if capture is not None:
                 capture.feed(name, chunk)
@@ -663,6 +679,17 @@ async def _run_agent(
                 ),
                 encoding="utf-8",
             )
+            mask_extension: Path | None = None
+            if agent.pi_mask_tool_results is not None:
+                # The packaged masking extension is copied into the private runtime directory, which the
+                # sandbox already binds, so it needs no extra mount; the keep count travels only via the env.
+                try:
+                    mask_source = (resources.files("frontierease") / "resources" / "pi_mask.ts").read_bytes()
+                except OSError:
+                    raise BackendError("backend_unavailable") from None
+                mask_extension = runtime / "pi_mask.ts"
+                mask_extension.write_bytes(mask_source)
+                env["FRONTIEREASE_PI_MASK_KEEP"] = str(agent.pi_mask_tool_results)
             try:
                 tool_paths = [path.resolve(strict=True) for path in agent.pi_tool_paths]
             except (OSError, RuntimeError):
@@ -704,11 +731,19 @@ async def _run_agent(
                     context_files=agent.pi_context_files,
                     session_dir=opencode_data_directory,
                     resume=resume_session_id,
+                    mask_extension=mask_extension,
                 ),
             ]  # fmt: skip
         else:
             raise BackendError("backend_unavailable")
-        with observe_cli(agent.backend, "agent") as capture:
+        # pi tracks its tool calls in the stream filter, not in a protocol the capture parses; hand the
+        # filter's recent calls to observe_cli so timeouts and cancellations still report them.
+        pi_filter = PiStreamFilter(agent.pi_stall_test_runs) if agent.backend == "pi" else None
+        with observe_cli(
+            agent.backend,
+            "agent",
+            recent_tools=lambda: pi_filter.recent_tools if pi_filter is not None else (),
+        ) as capture:  # fmt: skip
             if agent.backend in ("opencode", "pi"):
                 assert endpoint is not None  # Required and checked in the OpenCode branch above.
                 failure: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -718,7 +753,8 @@ async def _run_agent(
                     run = asyncio.create_task(
                         _run_process(
                             argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture,
-                            stdout_filter=PiStreamFilter() if agent.backend == "pi" else None,
+                            stdout_filter=pi_filter,
+                            stall_seconds=agent.pi_stall_seconds if agent.backend == "pi" else None,
                         )  # fmt: skip
                     )
                     try:

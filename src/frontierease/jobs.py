@@ -30,6 +30,8 @@ from .workspace_changes import MAX_REPORTED_FILES
 Execute = Callable[[str, OperationArguments], Awaitable[dict[str, Any]]]
 _RESULT_PREFIX = "infersplice_result:"
 _SUMMARY_LIMIT = 480
+# A read-only package's answer is its deliverable: return it whole (bounded) instead of a one-line excerpt.
+_ANSWER_LIMIT = 3000
 _MAX_WAIT_SECONDS = 86400.0
 _REPORT_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?(CHANGED|CHECKS|OPEN)\s*:(.*)$")
 _MAX_REPORT_BLOCK_LINES = 10
@@ -261,13 +263,18 @@ class JobManager:
             JobStatus.CANCELLED: "Delegation cancelled.",
         }[record.status]
         output = response.get("result")
-        if record.status is JobStatus.SUCCEEDED and isinstance(output, str):
-            # Prefer the structured self-report block when present; otherwise fall back to a compact excerpt.
-            report_block = _extract_report_block(output)
-            summary = report_block if report_block is not None else " ".join(output.split())
-            if len(summary) > _SUMMARY_LIMIT:
-                summary = summary[: _SUMMARY_LIMIT - 1].rstrip() + "…"
         changes = response.get("changes")
+        if record.status is JobStatus.SUCCEEDED and isinstance(output, str):
+            report_block = _extract_report_block(output)
+            if response.get("read_only") and report_block is None:
+                summary = output.strip()
+                limit = _ANSWER_LIMIT
+            else:
+                # Prefer the structured self-report block when present; otherwise fall back to a compact excerpt.
+                summary = report_block if report_block is not None else " ".join(output.split())
+                limit = _SUMMARY_LIMIT
+            if len(summary) > limit:
+                summary = summary[: limit - 1].rstrip() + "…"
         changed_files: list[dict[str, Any]] | None = None
         changed_files_truncated = False
         changed_lines: dict[str, int | None] | None = None
@@ -314,6 +321,9 @@ class JobManager:
             if isolation.get("kept"):
                 compact["kept"] = isolation["kept"]
             result["isolation"] = compact
+        if "peer_review" in response:
+            # Peer review status and defect count, kept compact like the verification block.
+            result["peer_review"] = response["peer_review"]
         if "task_id" in response:
             result["task_id"] = response["task_id"]
         if "session_handle" in response:

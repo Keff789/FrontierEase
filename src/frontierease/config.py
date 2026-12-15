@@ -293,6 +293,14 @@ class AgentConfig(_CapableRecord):
     pi_session_continuation: bool = False
     pi_context_files: bool = False
     pi_tool_paths: list[Path] = Field(default_factory=list, max_length=8, repr=False)
+    # Early stop of a stalled worker: `pi_stall_test_runs` counts consecutive shell test runs that did not lower
+    # the best failure count, `pi_stall_seconds` bounds how long the event stream may stay silent. Both stop the
+    # worker with `worker_stalled` so the fallback chain takes over early instead of waiting for the full timeout.
+    pi_stall_test_runs: int | None = Field(default=None, ge=2, le=50)
+    pi_stall_seconds: int | None = Field(default=None, ge=30, le=3600)
+    # Observation masking: the number of most recent tool results always kept intact; older large ones are
+    # replaced with a one-line note in blocks of this many, so the cached prompt prefix changes rarely.
+    pi_mask_tool_results: int | None = Field(default=None, ge=4, le=200)
     acp_read_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     acp_write_options: dict[str, str] = Field(default_factory=dict, max_length=16, repr=False)
     models: list[str] = Field(default_factory=list)
@@ -303,6 +311,9 @@ class AgentConfig(_CapableRecord):
     max_parallel: int = Field(default=1, ge=1, le=64)
     allowed_tasks: list[Literal["delegate"]] = Field(default_factory=_default_agent_tasks)
     worker_report_contract: bool | None = None
+    # Peer review: before a write package returns, a fresh read-only session of this agent reviews the changes
+    # against the spec once; real defects go back to the worker. A call's peer_review argument overrides this.
+    peer_review: bool = False
 
     @field_validator("pi_package", mode="before")
     @classmethod
@@ -373,9 +384,17 @@ class AgentConfig(_CapableRecord):
         if (self.backend == "pi") != (self.pi_package is not None) or (self.backend == "pi" and not self.executable):
             raise ValueError("The pi backend requires a Node.js executable and pi_package; no other backend takes it")
         if self.backend != "pi" and (
-            self.pi_shell or self.pi_session_continuation or self.pi_context_files or self.pi_tool_paths
+            self.pi_shell
+            or self.pi_session_continuation
+            or self.pi_context_files
+            or self.pi_tool_paths
+            or self.pi_stall_test_runs is not None
+            or self.pi_stall_seconds is not None
+            or self.pi_mask_tool_results is not None
         ):
             raise ValueError("pi settings require the pi backend")
+        if self.pi_stall_test_runs is not None and not self.pi_shell:
+            raise ValueError("pi_stall_test_runs requires pi_shell")
         if self.pi_package is not None and not self.pi_package.is_absolute():
             raise ValueError("pi_package must be an absolute path")
         if AGENT_ROUTES[self.backend].external_only and self.locality != "external":

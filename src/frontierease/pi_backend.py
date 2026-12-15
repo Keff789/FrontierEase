@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import deque
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -25,7 +26,16 @@ WRITE_TOOLS = (*READ_TOOLS, "edit", "write")
 _MUTATING = frozenset({"edit", "write"})
 _THINKING = frozenset({"off", "minimal", "low", "medium", "high", "xhigh"})
 _MAX = 2**63 - 1
+_TEST_SUMMARY = re.compile(r"\b(?:no tests ran|\d+ (?:failed|errors?|passed))\b")
+_TEST_COUNTS = (
+    ("failed", re.compile(r"\b(\d+) failed\b")),
+    ("errors", re.compile(r"\b(\d+) errors?\b")),
+    ("passed", re.compile(r"\b(\d+) passed\b")),
+)
 PI_SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# Tool calls kept for diagnostics: enough to see what a stuck or cancelled worker was doing, short enough to log.
+MAX_PI_RECENT_TOOLS = 20
+MAX_PI_TOOL_TEXT = 512
 
 
 def pi_models_config(
@@ -70,8 +80,12 @@ def pi_arguments(
     context_files: bool = False,
     session_dir: Path | None = None,
     resume: str | None = None,
+    mask_extension: Path | None = None,
 ) -> list[str]:
-    """One-shot JSON run with file tools (and a shell if enabled) and no user, extension or network resources."""
+    """One-shot JSON run with file tools (and a shell if enabled) and no user, extension or network resources.
+
+    Only an explicit `mask_extension` path is loaded despite `--no-extensions`; nothing else is discovered.
+    """
     tools = (*(WRITE_TOOLS if write else READ_TOOLS), *(("bash",) if shell else ()))
     argv = [
         "--print", "--mode", "json", "--offline",
@@ -89,6 +103,8 @@ def pi_arguments(
             argv += ["--session", resume]
     if thinking in _THINKING:
         argv += ["--thinking", thinking]
+    if mask_extension is not None:
+        argv += ["-e", str(mask_extension)]
     return argv
 
 
@@ -97,10 +113,19 @@ class PiStreamFilter:
 
     pi repeats every message as streaming deltas, in `turn_end` and again in `agent_end`, and tool events carry
     whole file contents. Unfiltered, a normal package exceeds the bounded output capture.
+
+    `recent_tools` keeps the last 20 tool calls as `(toolName, detail)` pairs for run diagnostics: the target
+    path for file tools, the first word of the command for `bash`, and nothing else for other tools.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, stall_test_runs: int | None = None) -> None:
         self._pending = b""
+        # Stall detection (opt-in): consecutive shell test runs that did not lower the best failure count.
+        self.stall_test_runs = stall_test_runs
+        self.stalled: dict[str, Any] | None = None
+        self._best_failed: int | None = None
+        self._streak = 0
+        self.recent_tools: deque[tuple[str, str]] = deque(maxlen=MAX_PI_RECENT_TOOLS)
 
     def __call__(self, chunk: bytes) -> bytes:
         *lines, self._pending = (self._pending + chunk).split(b"\n")
@@ -110,8 +135,7 @@ class PiStreamFilter:
         line, self._pending = self._pending, b""
         return self._reduce(line)
 
-    @staticmethod
-    def _reduce(line: bytes) -> bytes:
+    def _reduce(self, line: bytes) -> bytes:
         if not line.strip():
             return b""
         try:
@@ -138,14 +162,70 @@ class PiStreamFilter:
         elif kind == "tool_execution_start":
             args = event.get("args")
             path = args.get("path") if isinstance(args, dict) else None
+            self._record_tool(event.get("toolName"), args if isinstance(args, dict) else {}, path)
             kept = {"type": kind, "toolCallId": event.get("toolCallId"), "toolName": event.get("toolName"),
                     "args": {"path": path} if isinstance(path, str) else {}}
         elif kind == "tool_execution_end":
             kept = {"type": kind, "toolCallId": event.get("toolCallId"), "toolName": event.get("toolName"),
                     "isError": bool(event.get("isError"))}
+            if event.get("toolName") == "bash":
+                tests = _pytest_summary(_tool_result_text(event.get("result")))
+                if tests is not None:
+                    kept["tests"] = tests
+                    self._observe_tests(tests["failed"])
         elif kind == "agent_settled":
             kept = {"type": kind, "aborted": bool(event.get("aborted"))}
         return json.dumps(kept).encode("utf-8") + b"\n" if kept is not None else b""
+
+    def _record_tool(self, name: object, args: dict[str, Any], path: object) -> None:
+        """Remember a tool call as `(toolName, detail)`; detail never includes arguments or command tails."""
+        if name == "bash":
+            command = args.get("command")
+            words = command.split() if isinstance(command, str) else []
+            detail = words[0] if words else ""
+        else:
+            detail = path if isinstance(path, str) else ""
+        self.recent_tools.append((str(name)[:MAX_PI_TOOL_TEXT], detail[:MAX_PI_TOOL_TEXT]))
+
+    def _observe_tests(self, failures: int) -> None:
+        """Track progress across shell test runs; a streak without improvement marks the worker stalled."""
+        if self.stall_test_runs is None or self.stalled is not None:
+            return
+        best = self._best_failed
+        if best is None or failures < best:
+            self._best_failed = failures
+            self._streak = 0
+        elif failures == 0:
+            self._streak = 0
+        else:
+            self._streak += 1
+            if self._streak >= self.stall_test_runs:
+                self.stalled = {"reason": "no_test_progress", "best_failed": best}
+
+
+def _tool_result_text(result: object) -> str:
+    """Concatenate the text blocks of a tool result; other shapes contribute nothing."""
+    content = result.get("content") if isinstance(result, dict) else None
+    return "\n".join(
+        block["text"]
+        for block in (content if isinstance(content, list) else [])
+        if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+    )
+
+
+def _pytest_summary(text: str) -> dict[str, int] | None:
+    """Reduce the last pytest summary line in a shell result to bounded counts; None means no test ran."""
+    line = None
+    for candidate in text.splitlines():
+        if _TEST_SUMMARY.search(candidate):
+            line = candidate
+    if line is None:
+        return None
+    counts: dict[str, int] = {}
+    for name, pattern in _TEST_COUNTS:
+        match = pattern.search(line)
+        counts[name] = min(int(match.group(1)), _MAX) if match else 0
+    return {"failed": min(counts["failed"] + counts["errors"], _MAX), "passed": counts["passed"]}
 
 
 def _count(value: object) -> int:

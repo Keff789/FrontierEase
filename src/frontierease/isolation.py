@@ -48,12 +48,14 @@ class ApplyResult:
     applied: tuple[str, ...]
     conflicts: tuple[str, ...]
     skipped: tuple[str, ...]
+    deletions_not_applied: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, list[str]]:
         return {
             "applied": list(self.applied),
             "conflicts": list(self.conflicts),
             "skipped": list(self.skipped),
+            "deletions_not_applied": list(self.deletions_not_applied),
         }
 
 
@@ -197,15 +199,25 @@ def apply_changes(
     base_hashes: Mapping[str, str],
     *,
     allowed: Callable[[str], bool] | None = None,
+    deletion_allowed: Callable[[str], bool] | None = None,
 ) -> ApplyResult:
-    """Apply delegated changes to the real workspace, reporting conflicts."""
+    """Apply delegated changes to the real workspace, reporting conflicts.
+
+    A deletion is applied only when ``deletion_allowed`` accepts its exact file path; every other deletion
+    leaves the workspace untouched and is reported as ``deletions_not_applied``. Without the callable no
+    deletion is applied. Additions and modifications keep the ordinary rules.
+    """
     applied: list[str] = []
     conflicts: list[str] = []
     skipped: list[str] = []
+    deletions_not_applied: list[str] = []
     for change in sorted(changes, key=lambda item: item.path):
         path = change.path
         if allowed is not None and not allowed(path):
             skipped.append(path)
+            continue
+        if change.status == "deleted" and (deletion_allowed is None or not deletion_allowed(path)):
+            deletions_not_applied.append(path)
             continue
         try:
             outcome = _apply_one(copy, change, base_hashes)
@@ -218,7 +230,12 @@ def apply_changes(
             conflicts.append(path)
         else:
             skipped.append(path)
-    return ApplyResult(applied=tuple(applied), conflicts=tuple(conflicts), skipped=tuple(skipped))
+    return ApplyResult(
+        applied=tuple(applied),
+        conflicts=tuple(conflicts),
+        skipped=tuple(skipped),
+        deletions_not_applied=tuple(deletions_not_applied),
+    )
 
 
 def remove_copy(copy: IsolatedCopy) -> None:

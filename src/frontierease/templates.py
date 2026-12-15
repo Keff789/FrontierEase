@@ -136,6 +136,35 @@ BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
         required=("file", "sources"),
         path_vars=("file",),
     ),
+    "explore": PromptTemplate(
+        summary="read-only codebase question answered with file:line references, instead of reading files yourself",
+        body=(
+            "Answer a question about this workspace without changing anything.\n"
+            "- `question` is what the caller needs to know; `files`, if given, says where to start (comma-separated).\n"
+            "- Search and read as much as you need, but reply briefly: the facts that answer the question, each "
+            "with its `path:line`, at most 25 lines. Quote at most 3 lines of code per fact; name symbols instead "
+            "of pasting bodies. Say `not found` for what you could not establish instead of guessing.\n"
+            "`notes` holds what the question does not say."
+        ),
+        required=("question",),
+        optional=("files",),
+        write=False,
+    ),
+    "spec": PromptTemplate(
+        summary="draft a specification file from a short brief, so you do not write it yourself",
+        body=(
+            "Write a specification for other workers in this workspace.\n"
+            "- `brief` states the goal and the acceptance criteria; `file` is the specification to write. "
+            "`sources`, if given, names existing code or documents it must stay consistent with.\n"
+            "- Structure it by module: for each, the file path, public names with exact signatures, behaviour, "
+            "validation and the error types raised, and the edge cases its tests must cover. Add one section for "
+            "tests and docs. Decide open details yourself and state them; keep every requirement of `brief`.\n"
+            "- Write only `file`.\n" + _COMMON
+        ),
+        required=("brief", "file"),
+        optional=("sources",),
+        path_vars=("file",),
+    ),
     "review": PromptTemplate(
         summary="read-only review of files against a spec",
         body=(
