@@ -986,6 +986,8 @@ class Service:
             response["capability_match"] = capability_match
         if changes_out:
             response["changes"] = changes_out
+        if operation == "delegate" and not arguments.get("write", False):
+            response["read_only"] = True
         if verification_out:
             response["verification"] = verification_out
         if session_handle is not None:

@@ -43,6 +43,7 @@ async def test_submission_uses_rutherford_store_and_compact_result_is_bounded():
     assert result["changed_files"] is None and result["artifacts"] == []
     assert result["verification"] == "not_performed"
     assert result["task_id"] == "a" * 32
+
     assert (await jobs.result(submitted["job_id"], verbose=True))["response"] == response
 
 
@@ -486,3 +487,15 @@ async def test_job_store_does_not_evict_a_cancelled_job_while_it_cleans_up():
     second = (await jobs.submit(ARGS))["job_id"]
     assert second != first
     await jobs.close()
+
+
+async def test_read_only_answer_is_returned_whole_and_bounded():
+    answer = "Q1 core/config.py:27 DEFAULT_LISTEN\n" + "fact line\n" * 100
+    response = {"ok": True, "read_only": True, "result": answer, "task_id": "b" * 32, "metrics": {}}
+    jobs = JobManager(AsyncMock(return_value=response), store=JobStore())
+    result = await jobs.wait((await jobs.submit(ARGS))["job_id"])
+    assert result["summary"] == answer.strip()
+    long = {**response, "result": "y" * 5000}
+    jobs = JobManager(AsyncMock(return_value=long), store=JobStore())
+    result = await jobs.wait((await jobs.submit(ARGS))["job_id"])
+    assert len(result["summary"]) == 3000 and result["summary"].endswith("…")

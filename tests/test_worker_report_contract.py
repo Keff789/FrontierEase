@@ -170,4 +170,5 @@ async def test_jobs_project_extracts_report_block_mid_text_and_falls_back(tmp_pa
     monkeypatch.setattr("frontierease.cli.run_agent", fallback_runner)
     fb_job = await manager.submit({"agent": "coder", "workspace": str(workspace), "prompt": "work", "write": False})
     fb_res = await manager.wait(fb_job["job_id"], timeout_seconds=5)
-    assert fb_res["summary"] == "Simple prose without contract lines."
+    # A read-only answer without a report block is the deliverable: kept verbatim (bounded), not collapsed.
+    assert fb_res["summary"] == "Simple   prose   without   contract\nlines."
