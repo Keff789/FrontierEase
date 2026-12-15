@@ -91,7 +91,9 @@ agents:
     pi_stall_seconds: 120
 ~~~
 
-### Peer review
+### Peer review (experimental)
+
+Off by default. In the XL benchmark it found and fixed defects but doubled the wall time and did not catch missing test files, because it reviews only changed files.
 
 The `peer_review` argument on a delegation (or `AgentConfig.peer_review: true` for all write packages) adds a read-only review session after the acceptance check. The result contains a `peer_review` field: `clean`, `fixed`, `fix_failed`, `skipped`, or `review_failed`.
 
@@ -105,7 +107,9 @@ The `peer_review` argument on a delegation (or `AgentConfig.peer_review: true` f
 }
 ~~~
 
-### Pi mask tool results
+### Pi mask tool results (experimental)
+
+Off by default. A single XL run showed no measurable token saving yet.
 
 `AgentConfig.pi_mask_tool_results` (4–200) enables a pi extension that replaces old tool output over 800 characters with a one-line note, block-wise, to keep the cached prompt prefix stable.
 

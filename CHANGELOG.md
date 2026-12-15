@@ -4,11 +4,13 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
 - New templates `explore` (read-only codebase question answered with `path:line` references; the answer is the deliverable, returned whole up to 3000 chars, no report contract) and `spec` (a worker drafts a specification file from a short `brief` so the caller does not write it itself).
 - `batch` argument on `delegate_async` and `delegate_blocking`: 1–10 vars objects for one template in a single call; every other argument applies to each package, top-level `vars` are overridden per item. All-or-nothing: every package is expanded and prechecked before any is submitted.
 - Pi stall detection: `pi_stall_test_runs` (2–50, requires `pi_shell`) stops the worker after that many consecutive shell test runs that did not lower the best failure count; `pi_stall_seconds` (30–3600) stops it when the event stream stays silent that long. Both raise `worker_stalled` so the fallback chain takes over early instead of waiting for the full timeout.
-- `peer_review` argument (per call) and `AgentConfig.peer_review` (per agent, default off): after the acceptance check, a fresh read-only session of the same agent reviews the changed files against the spec once; real defects go back to the worker once. Result field `peer_review` reports `clean`, `fixed`, `fix_failed`, `skipped` or `review_failed`.
-- `pi_mask_tool_results` (4–200): a pi extension replaces the content of old tool results over 800 chars with a one-line note, in blocks of `keep` results so the prompt prefix changes rarely and the self-hosted server keeps its cache.
+- Experimental, off by default: `peer_review` argument (per call) and `AgentConfig.peer_review` (per agent, default off): after the acceptance check, a fresh read-only session of the same agent reviews the changed files against the spec once; real defects go back to the worker once. Result field `peer_review` reports `clean`, `fixed`, `fix_failed`, `skipped` or `review_failed`.
+- Experimental, off by default: `pi_mask_tool_results` (4–200): a pi extension replaces the content of old tool results over 800 chars with a one-line note, in blocks of `keep` results so the prompt prefix changes rarely and the self-hosted server keeps its cache.
 - Safety: agents with `pi_shell` always write in a private copy (neither the profile default nor `isolate: false` may share the real workspace); deletions from a copy are applied only for exactly declared file paths (a declared directory is not enough), others are reported as `deletions_not_applied`; pi diagnostics list the last 20 tool calls (file path for file tools, first word of the command for `bash`).
 
 ## [0.7.0] - 2026-12-15
