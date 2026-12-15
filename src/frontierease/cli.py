@@ -736,7 +736,14 @@ async def _run_agent(
             ]  # fmt: skip
         else:
             raise BackendError("backend_unavailable")
-        with observe_cli(agent.backend, "agent") as capture:
+        # pi tracks its tool calls in the stream filter, not in a protocol the capture parses; hand the
+        # filter's recent calls to observe_cli so timeouts and cancellations still report them.
+        pi_filter = PiStreamFilter(agent.pi_stall_test_runs) if agent.backend == "pi" else None
+        with observe_cli(
+            agent.backend,
+            "agent",
+            recent_tools=lambda: pi_filter.recent_tools if pi_filter is not None else (),
+        ) as capture:  # fmt: skip
             if agent.backend in ("opencode", "pi"):
                 assert endpoint is not None  # Required and checked in the OpenCode branch above.
                 failure: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -746,7 +753,7 @@ async def _run_agent(
                     run = asyncio.create_task(
                         _run_process(
                             argv, cwd=workspace, env=env, timeout=timeout, stdin=prompt, capture=capture,
-                            stdout_filter=PiStreamFilter(agent.pi_stall_test_runs) if agent.backend == "pi" else None,
+                            stdout_filter=pi_filter,
                             stall_seconds=agent.pi_stall_seconds if agent.backend == "pi" else None,
                         )  # fmt: skip
                     )

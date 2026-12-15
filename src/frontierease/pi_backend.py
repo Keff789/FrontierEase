@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import deque
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -32,6 +33,9 @@ _TEST_COUNTS = (
     ("passed", re.compile(r"\b(\d+) passed\b")),
 )
 PI_SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# Tool calls kept for diagnostics: enough to see what a stuck or cancelled worker was doing, short enough to log.
+MAX_PI_RECENT_TOOLS = 20
+MAX_PI_TOOL_TEXT = 512
 
 
 def pi_models_config(
@@ -109,6 +113,9 @@ class PiStreamFilter:
 
     pi repeats every message as streaming deltas, in `turn_end` and again in `agent_end`, and tool events carry
     whole file contents. Unfiltered, a normal package exceeds the bounded output capture.
+
+    `recent_tools` keeps the last 20 tool calls as `(toolName, detail)` pairs for run diagnostics: the target
+    path for file tools, the first word of the command for `bash`, and nothing else for other tools.
     """
 
     def __init__(self, stall_test_runs: int | None = None) -> None:
@@ -118,6 +125,7 @@ class PiStreamFilter:
         self.stalled: dict[str, Any] | None = None
         self._best_failed: int | None = None
         self._streak = 0
+        self.recent_tools: deque[tuple[str, str]] = deque(maxlen=MAX_PI_RECENT_TOOLS)
 
     def __call__(self, chunk: bytes) -> bytes:
         *lines, self._pending = (self._pending + chunk).split(b"\n")
@@ -154,6 +162,7 @@ class PiStreamFilter:
         elif kind == "tool_execution_start":
             args = event.get("args")
             path = args.get("path") if isinstance(args, dict) else None
+            self._record_tool(event.get("toolName"), args if isinstance(args, dict) else {}, path)
             kept = {"type": kind, "toolCallId": event.get("toolCallId"), "toolName": event.get("toolName"),
                     "args": {"path": path} if isinstance(path, str) else {}}
         elif kind == "tool_execution_end":
@@ -167,6 +176,16 @@ class PiStreamFilter:
         elif kind == "agent_settled":
             kept = {"type": kind, "aborted": bool(event.get("aborted"))}
         return json.dumps(kept).encode("utf-8") + b"\n" if kept is not None else b""
+
+    def _record_tool(self, name: object, args: dict[str, Any], path: object) -> None:
+        """Remember a tool call as `(toolName, detail)`; detail never includes arguments or command tails."""
+        if name == "bash":
+            command = args.get("command")
+            words = command.split() if isinstance(command, str) else []
+            detail = words[0] if words else ""
+        else:
+            detail = path if isinstance(path, str) else ""
+        self.recent_tools.append((str(name)[:MAX_PI_TOOL_TEXT], detail[:MAX_PI_TOOL_TEXT]))
 
     def _observe_tests(self, failures: int) -> None:
         """Track progress across shell test runs; a streak without improvement marks the worker stalled."""
