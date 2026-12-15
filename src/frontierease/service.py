@@ -119,6 +119,8 @@ _PEER_REVIEW_FIX = (
 )
 # Changes outside a package's paths are named only so the caller notices concurrent work; a short sample suffices.
 MAX_OUTSIDE_PATHS = 10
+# Unapplied deletions named in an isolation report; the total still tells the caller the real count.
+MAX_UNAPPLIED_DELETIONS = 10
 # Failures after which the files are not worth checking: nothing ran, or the deadline is already spent.
 _NO_VERIFY_AFTER_FAILURE = frozenset(
     {"timeout", "timed_out", "backend_timeout", "task_timeout", "queue_timeout", "service_closed",
@@ -1105,8 +1107,10 @@ class Service:
                 self._native_inflight.add(data_directory)
             started = time.perf_counter()
             before_snapshot = await _safe_snapshot(workspace) if write else None
+            # A pi worker with a shell can modify or delete any file through bash, so it always writes in a
+            # private copy: neither the profile default nor isolate: false may share the real workspace.
             isolate = (
-                bool(args.get("isolate", self.config.workspace_isolation == "copy"))
+                (bool(args.get("isolate", self.config.workspace_isolation == "copy")) or agent.pi_shell)
                 and write
                 and changes_out is not None
             )
@@ -1354,9 +1358,20 @@ class Service:
         def allowed(path: str) -> bool:
             return paths is None or _in_scope(workspace, path, paths)
 
+        def deletion_allowed(path: str) -> bool:
+            # A deletion reaches the workspace only when the package declared exactly that file path;
+            # a declared directory is not enough, and without declared paths nothing is deleted.
+            return paths is not None and (workspace / path).resolve(strict=False) in paths
+
         base = {path: entry.sha256 for path, entry in (before.files or {}).items()}
-        result = await asyncio.to_thread(apply_changes, copy, files, base, allowed=allowed)
+        result = await asyncio.to_thread(
+            apply_changes, copy, files, base, allowed=allowed, deletion_allowed=deletion_allowed
+        )
         report: dict[str, Any] = {"mode": "copy", **result.to_dict()}
+        if result.deletions_not_applied:
+            report["deletions_not_applied"] = list(result.deletions_not_applied[:MAX_UNAPPLIED_DELETIONS])
+            if len(result.deletions_not_applied) > MAX_UNAPPLIED_DELETIONS:
+                report["deletions_not_applied_total"] = len(result.deletions_not_applied)
         if self.config.workspace_group_writable and result.applied:
             applied = set(result.applied)
             await asyncio.to_thread(

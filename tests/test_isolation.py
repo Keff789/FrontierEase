@@ -141,7 +141,7 @@ def test_apply_added_modified_deleted(tmp_path: Path) -> None:
         FileChange("added.txt", "added", 1, 0),
         FileChange("del.txt", "deleted", 0, 1),
     )
-    result = apply_changes(copy, changes, base)
+    result = apply_changes(copy, changes, base, deletion_allowed=lambda path: path == "del.txt")
     assert result.applied == ("added.txt", "del.txt", "mod.txt")
     assert result.conflicts == ()
     assert result.skipped == ()
@@ -154,7 +154,38 @@ def test_apply_added_modified_deleted(tmp_path: Path) -> None:
         "applied": ["added.txt", "del.txt", "mod.txt"],
         "conflicts": [],
         "skipped": [],
+        "deletions_not_applied": [],
     }
+
+
+def test_apply_deletion_requires_exact_declaration(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    (workspace / "pkg").mkdir()
+    (workspace / "a.txt").write_text("gone-a", encoding="utf-8")
+    (workspace / "pkg" / "b.txt").write_text("gone-b", encoding="utf-8")
+    base = {"a.txt": _sha256(workspace / "a.txt"), "pkg/b.txt": _sha256(workspace / "pkg" / "b.txt")}
+    copy = create_copy(workspace, "job-delete")
+    (copy.path / "a.txt").unlink()
+    (copy.path / "pkg" / "b.txt").unlink()
+    changes = (FileChange("a.txt", "deleted", 0, 1), FileChange("pkg/b.txt", "deleted", 0, 1))
+    result = apply_changes(copy, changes, base, deletion_allowed=lambda path: path == "a.txt")
+    assert result.applied == ("a.txt",)
+    assert result.deletions_not_applied == ("pkg/b.txt",)
+    assert not (workspace / "a.txt").exists()
+    assert (workspace / "pkg" / "b.txt").read_text(encoding="utf-8") == "gone-b"
+
+
+def test_apply_deletion_without_declaration_is_not_applied(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    (workspace / "keep.txt").write_text("stay", encoding="utf-8")
+    base = {"keep.txt": _sha256(workspace / "keep.txt")}
+    copy = create_copy(workspace, "job-delete-none")
+    (copy.path / "keep.txt").unlink()
+    result = apply_changes(copy, (FileChange("keep.txt", "deleted", 0, 1),), base)
+    assert result.applied == ()
+    assert result.deletions_not_applied == ("keep.txt",)
+    assert (workspace / "keep.txt").read_text(encoding="utf-8") == "stay"
+    assert result.to_dict()["deletions_not_applied"] == ["keep.txt"]
 
 
 def test_apply_conflict_when_real_file_changed(tmp_path: Path) -> None:
