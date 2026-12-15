@@ -61,6 +61,8 @@ BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
             "the spec asks for, with examples that really run.\n"
             "- `tests` names the tests that must pass. If you have a shell, run them and fix failures until they "
             "pass; do not stop at the first green module.\n"
+            "- Before you finish, go through every code module you created or changed and name its test file; "
+            "write and run any test file that is still missing.\n"
             "- `files`, if given, lists everything you may change (comma-separated).\n" + _COMMON
         ),
         required=("spec", "tests"),
