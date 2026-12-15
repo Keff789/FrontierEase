@@ -4,6 +4,10 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-15
+
+- The `feature` template ends with a check that every created or changed code module has a test file; missing test files are written and run before the worker finishes. In the XL benchmark (one `feature` package to a pi worker with a shell) two of four runs had missed test files before; three runs with the check all passed the acceptance check.
+
 ## [0.8.0] - 2026-12-15
 
 - New templates `explore` (read-only codebase question answered with `path:line` references; the answer is the deliverable, returned whole up to 3000 chars, no report contract) and `spec` (a worker drafts a specification file from a short `brief` so the caller does not write it itself).
