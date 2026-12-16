@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="900" viewBox="0 0 1400 900" role="img" aria-label="How FrontierEase works: a premium coding agent sends a templated package to FrontierEase, which routes it to a sandboxed worker on self-hosted models or reserve subscriptions, verifies the result server-side and returns a compact result.">
+<title>How FrontierEase works</title>
+<defs>
+<radialGradient id="b1" cx="0.18" cy="0.2" r="0.55"><stop offset="0" stop-color="#7C3AED" stop-opacity="0.45"/><stop offset="1" stop-color="#7C3AED" stop-opacity="0"/></radialGradient>
+<radialGradient id="b2" cx="0.85" cy="0.3" r="0.5"><stop offset="0" stop-color="#2563EB" stop-opacity="0.4"/><stop offset="1" stop-color="#2563EB" stop-opacity="0"/></radialGradient>
+<radialGradient id="b3" cx="0.5" cy="1" r="0.55"><stop offset="0" stop-color="#10B981" stop-opacity="0.3"/><stop offset="1" stop-color="#10B981" stop-opacity="0"/></radialGradient>
+<linearGradient id="neon" gradientUnits="userSpaceOnUse" x1="360" y1="270" x2="1040" y2="440"><stop offset="0" stop-color="#A855F7"/><stop offset="0.5" stop-color="#3B82F6"/><stop offset="1" stop-color="#2DD4BF"/></linearGradient>
+<linearGradient id="mg" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="168" y2="168"><stop offset="0" stop-color="#A855F7"/><stop offset="0.5" stop-color="#3B82F6"/><stop offset="1" stop-color="#2DD4BF"/></linearGradient>
+<linearGradient id="hubfill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1E1B4B"/><stop offset="1" stop-color="#0B1026"/></linearGradient>
+<filter id="glow" x="-10%" y="-20%" width="120%" height="140%"><feDropShadow in="SourceGraphic" dx="0" dy="0" stdDeviation="6" flood-opacity="0.55" flood-color="#6366F1"/></filter>
+<filter id="glowbig" x="-10%" y="-30%" width="120%" height="160%"><feDropShadow dx="0" dy="0" stdDeviation="14" flood-opacity="0.7" flood-color="#8B5CF6"/></filter>
+<filter id="glowl" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+<marker id="a" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker>
+<g id="mark"><rect x="0" y="0" width="168" height="168" rx="40" fill="#0A0F24"/>
+<rect x="2" y="2" width="164" height="164" rx="38" fill="none" stroke="url(#mg)" stroke-width="4"/>
+<g stroke="url(#mg)" stroke-width="13" stroke-linecap="round" fill="none"><path d="M54 50 H112"/><path d="M54 50 V122"/><path d="M54 86 H96"/></g>
+<circle cx="54" cy="50" r="15" fill="#A855F7"/><circle cx="54" cy="50" r="7" fill="#F5F3FF"/><circle cx="124" cy="50" r="10" fill="#3B82F6"/>
+<circle cx="107" cy="86" r="9" fill="#38BDF8"/><circle cx="54" cy="132" r="9" fill="#2DD4BF"/></g>
+</defs>
+<rect width="1400" height="900" fill="#060A18"/>
+<rect width="1400" height="900" fill="url(#b1)"/><rect width="1400" height="900" fill="url(#b2)"/><rect width="1400" height="900" fill="url(#b3)"/>
+<g font-family="Inter, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif">
+<rect x="400" y="70" width="600" height="110" rx="22" fill="#0D1330" fill-opacity="0.92" stroke="#A855F7" stroke-width="2.5" filter="url(#glow)"/>
+<text x="430" y="112" font-size="26" font-weight="800" fill="#F8FAFC" text-anchor="start">Premium coding agent</text>
+<text x="430" y="145" font-size="17" font-weight="500" fill="#A5B4FC" text-anchor="start">Claude Code · Codex · any MCP client</text>
+<rect x="800" y="96" width="170" height="32" rx="16" fill="#A855F7" fill-opacity="0.14" stroke="#A855F7" stroke-opacity="0.7" stroke-width="1.5"/>
+<text x="885.0" y="117" font-size="14" font-weight="600" fill="#E2E8F0" text-anchor="middle">plans · reviews</text>
+<text x="430" y="168" font-size="1" font-weight="500" fill="#E2E8F0" text-anchor="start"></text>
+<path d="M700 180 V262" fill="none" stroke="#3B82F6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" filter="url(#glowl)"/>
+<text x="716" y="218" font-size="16" font-weight="600" fill="#93C5FD" text-anchor="start">template + vars + verify</text>
+<text x="716" y="240" font-size="14" font-weight="500" fill="#64748B" text-anchor="start">one call, a few hundred tokens</text>
+<rect x="360" y="270" width="680" height="170" rx="30" fill="url(#hubfill)" stroke="url(#neon)" stroke-width="3.5" filter="url(#glowbig)"/>
+<g transform="translate(386 292) scale(0.74)"><use href="#mark"/></g>
+<text x="530" y="330" font-size="38" font-weight="800" fill="#FFFFFF" text-anchor="start">FrontierEase</text>
+<text x="532" y="360" font-size="17" font-weight="500" fill="#C4B5FD" text-anchor="start">MCP server · orchestration &amp; policy</text>
+<rect x="532" y="384" width="114" height="32" rx="16" fill="#A855F7" fill-opacity="0.14" stroke="#A855F7" stroke-opacity="0.7" stroke-width="1.5"/>
+<text x="589.0" y="405" font-size="14" font-weight="600" fill="#E2E8F0" text-anchor="middle">Templates</text>
+<rect x="656" y="384" width="114" height="32" rx="16" fill="#3B82F6" fill-opacity="0.14" stroke="#3B82F6" stroke-opacity="0.7" stroke-width="1.5"/>
+<text x="713.0" y="405" font-size="14" font-weight="600" fill="#E2E8F0" text-anchor="middle">Batch &amp; jobs</text>
+<rect x="780" y="384" width="114" height="32" rx="16" fill="#22D3EE" fill-opacity="0.14" stroke="#22D3EE" stroke-opacity="0.7" stroke-width="1.5"/>
+<text x="837.0" y="405" font-size="14" font-weight="600" fill="#E2E8F0" text-anchor="middle">Routing</text>
+<rect x="904" y="384" width="114" height="32" rx="16" fill="#34D399" fill-opacity="0.14" stroke="#34D399" stroke-opacity="0.7" stroke-width="1.5"/>
+<text x="961.0" y="405" font-size="14" font-weight="600" fill="#E2E8F0" text-anchor="middle">Data policy</text>
+<rect x="1090" y="270" width="280" height="190" rx="22" fill="#0D1330" fill-opacity="0.92" stroke="#22D3EE" stroke-width="2.5" filter="url(#glow)"/>
+<text x="1112" y="308" font-size="20" font-weight="700" fill="#F8FAFC" text-anchor="start">Telemetry &amp; feedback</text>
+<circle cx="1120" cy="335" r="5" fill="#22D3EE"/>
+<text x="1136" y="341" font-size="16" font-weight="500" fill="#CBD5E1" text-anchor="start">Usage &amp; cost ledger</text>
+<circle cx="1120" cy="365" r="5" fill="#22D3EE"/>
+<text x="1136" y="371" font-size="16" font-weight="500" fill="#CBD5E1" text-anchor="start">Task diagnostics</text>
+<circle cx="1120" cy="395" r="5" fill="#22D3EE"/>
+<text x="1136" y="401" font-size="16" font-weight="500" fill="#CBD5E1" text-anchor="start">review_task quality</text>
+<circle cx="1120" cy="425" r="5" fill="#22D3EE"/>
+<text x="1136" y="431" font-size="16" font-weight="500" fill="#CBD5E1" text-anchor="start">Savings reports</text>
+<path d="M1040 352 H1084" fill="none" stroke="#22D3EE" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" filter="url(#glowl)"/>
+<path d="M1230 460 V500 H1000 V446" fill="none" stroke="#34D399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="2 9" marker-end="url(#a)" filter="url(#glowl)"/>
+<text x="1115" y="524" font-size="15" font-weight="600" fill="#6EE7B7" text-anchor="middle">evidence for routing</text>
+<rect x="360" y="520" width="680" height="170" rx="22" fill="#0B1230" fill-opacity="0.92" stroke="#3B82F6" stroke-width="2.5" filter="url(#glow)"/>
+<text x="386" y="556" font-size="20" font-weight="700" fill="#F8FAFC" text-anchor="start">Sandboxed worker run</text>
+<rect x="640" y="536" width="120" height="32" rx="16" fill="#3B82F6" fill-opacity="0.14" stroke="#3B82F6" stroke-opacity="0.7" stroke-width="1.5"/>
+<text x="700.0" y="557" font-size="14" font-weight="600" fill="#E2E8F0" text-anchor="middle">private copy</text>
+<rect x="770" y="536" width="120" height="32" rx="16" fill="#A855F7" fill-opacity="0.14" stroke="#A855F7" stroke-opacity="0.7" stroke-width="1.5"/>
+<text x="830.0" y="557" font-size="14" font-weight="600" fill="#E2E8F0" text-anchor="middle">Bubblewrap</text>
+<rect x="900" y="536" width="120" height="32" rx="16" fill="#22D3EE" fill-opacity="0.14" stroke="#22D3EE" stroke-opacity="0.7" stroke-width="1.5"/>
+<text x="960.0" y="557" font-size="14" font-weight="600" fill="#E2E8F0" text-anchor="middle">stall stop</text>
+<rect x="386" y="590" width="200" height="76" rx="16" fill="#111A3F" fill-opacity="0.92" stroke="#A855F7" stroke-width="2"/>
+<text x="486" y="622" font-size="18" font-weight="700" fill="#F1F5F9" text-anchor="middle">pi agent</text>
+<text x="486" y="648" font-size="14" font-weight="500" fill="#94A3B8" text-anchor="middle">shell, runs tests</text>
+<rect x="602" y="590" width="200" height="76" rx="16" fill="#111A3F" fill-opacity="0.92" stroke="#3B82F6" stroke-width="2"/>
+<text x="702" y="622" font-size="18" font-weight="700" fill="#F1F5F9" text-anchor="middle">OpenCode</text>
+<text x="702" y="648" font-size="14" font-weight="500" fill="#94A3B8" text-anchor="middle">file tools</text>
+<rect x="818" y="590" width="200" height="76" rx="16" fill="#111A3F" fill-opacity="0.92" stroke="#22D3EE" stroke-width="2"/>
+<text x="918" y="622" font-size="18" font-weight="700" fill="#F1F5F9" text-anchor="middle">ACP agents</text>
+<text x="918" y="648" font-size="14" font-weight="500" fill="#94A3B8" text-anchor="middle">Codex · Antigravity</text>
+<path d="M700 440 V514" fill="none" stroke="#3B82F6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" filter="url(#glowl)"/>
+<rect x="40" y="520" width="270" height="170" rx="22" fill="#0D1330" fill-opacity="0.92" stroke="#34D399" stroke-width="2.5" filter="url(#glow)"/>
+<text x="62" y="556" font-size="20" font-weight="700" fill="#F8FAFC" text-anchor="start">Server-side verify</text>
+<circle cx="70" cy="580" r="5" fill="#34D399"/>
+<text x="86" y="586" font-size="15" font-weight="500" fill="#CBD5E1" text-anchor="start">tests run in the sandbox</text>
+<circle cx="70" cy="608" r="5" fill="#34D399"/>
+<text x="86" y="614" font-size="15" font-weight="500" fill="#CBD5E1" text-anchor="start">one repair turn on failure</text>
+<circle cx="70" cy="636" r="5" fill="#34D399"/>
+<text x="86" y="642" font-size="15" font-weight="500" fill="#CBD5E1" text-anchor="start">apply back: paths, conflicts</text>
+<circle cx="70" cy="664" r="5" fill="#34D399"/>
+<text x="86" y="670" font-size="15" font-weight="500" fill="#CBD5E1" text-anchor="start">deletions only when named</text>
+<path d="M360 605 H316" fill="none" stroke="#34D399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" filter="url(#glowl)"/>
+<path d="M175 520 V125 H394" fill="none" stroke="#34D399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" filter="url(#glowl)"/>
+<text x="192" y="300" font-size="17" font-weight="700" fill="#6EE7B7" text-anchor="start">compact result</text>
+<text x="192" y="322" font-size="14" font-weight="500" fill="#64748B" text-anchor="start">changed files · checks</text>
+<text x="192" y="342" font-size="14" font-weight="500" fill="#64748B" text-anchor="start">session for follow-ups</text>
+<rect x="360" y="760" width="330" height="104" rx="22" fill="#0B1A22" fill-opacity="0.92" stroke="#34D399" stroke-width="2.5" filter="url(#glow)"/>
+<text x="386" y="798" font-size="20" font-weight="700" fill="#F8FAFC" text-anchor="start">Self-hosted models</text>
+<text x="386" y="824" font-size="15" font-weight="500" fill="#A7F3D0" text-anchor="start">open weights, e.g. Qwen, DeepSeek</text>
+<text x="386" y="846" font-size="14" font-weight="500" fill="#64748B" text-anchor="start">first choice, no per-token fee</text>
+<rect x="710" y="760" width="330" height="104" rx="22" fill="#1A0F24" fill-opacity="0.92" stroke="#F472B6" stroke-width="2.5" filter="url(#glow)"/>
+<text x="736" y="798" font-size="20" font-weight="700" fill="#F8FAFC" text-anchor="start">Reserve subscriptions</text>
+<text x="736" y="824" font-size="15" font-weight="500" fill="#FBCFE8" text-anchor="start">Codex, Antigravity</text>
+<text x="736" y="846" font-size="14" font-weight="500" fill="#64748B" text-anchor="start">only after self-hosted workers fail</text>
+<path d="M525 690 V754" fill="none" stroke="#34D399" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" filter="url(#glowl)"/>
+<path d="M875 690 V754" fill="none" stroke="#F472B6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" filter="url(#glowl)"/>
+<rect x="40" y="760" width="270" height="104" rx="22" fill="#160F2E" fill-opacity="0.92" stroke="#A855F7" stroke-width="2.5" filter="url(#glow)"/>
+<text x="62" y="794" font-size="15" font-weight="600" fill="#C4B5FD" text-anchor="start">XL task, caller cost</text>
+<text x="62" y="830" font-size="28" font-weight="800" fill="#FFFFFF" text-anchor="start">1.18 → 0.31 USD</text>
+<text x="62" y="852" font-size="13" font-weight="500" fill="#94A3B8" text-anchor="start">14/14 checks · 34k → 4k output tokens</text>
+<rect x="1090" y="550" width="280" height="140" rx="22" fill="#1A0F24" fill-opacity="0.92" stroke="#F472B6" stroke-width="2.5" filter="url(#glow)"/>
+<text x="1112" y="588" font-size="20" font-weight="700" fill="#F8FAFC" text-anchor="start">Policy</text>
+<circle cx="1120" cy="616" r="5" fill="#F472B6"/>
+<text x="1136" y="622" font-size="15" font-weight="500" fill="#CBD5E1" text-anchor="start">confidential stays local</text>
+<circle cx="1120" cy="642" r="5" fill="#F472B6"/>
+<text x="1136" y="648" font-size="15" font-weight="500" fill="#CBD5E1" text-anchor="start">external only if approved</text>
+<circle cx="1120" cy="668" r="5" fill="#F472B6"/>
+<text x="1136" y="674" font-size="15" font-weight="500" fill="#CBD5E1" text-anchor="start">workspace allowlists</text>
+<path d="M1084 625 H1046" fill="none" stroke="#F472B6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#a)" filter="url(#glowl)"/>
+</g>
+</svg>

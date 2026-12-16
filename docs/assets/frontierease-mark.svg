@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200" role="img" aria-label="FrontierEase">
+  <title>FrontierEase</title>
+  <defs>
+    <linearGradient id="fe-g" gradientUnits="userSpaceOnUse" x1="16" y1="16" x2="184" y2="184">
+      <stop offset="0" stop-color="#A855F7"/><stop offset="0.5" stop-color="#3B82F6"/><stop offset="1" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="fe-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#151A3D"/><stop offset="1" stop-color="#0A0F24"/>
+    </linearGradient>
+    <linearGradient id="fe-w" gradientUnits="userSpaceOnUse" x1="500" y1="0" x2="690" y2="0">
+      <stop offset="0" stop-color="#A855F7"/><stop offset="0.55" stop-color="#3B82F6"/><stop offset="1" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <filter id="fe-glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <g transform="translate(16 16)">
+    <rect x="0" y="0" width="168" height="168" rx="40" fill="url(#fe-bg)"/>
+    <rect x="2" y="2" width="164" height="164" rx="38" fill="none" stroke="url(#fe-g)" stroke-width="4"/>
+    <!-- F built from delegation paths: one source node, branches ending in worker nodes -->
+    <g filter="url(#fe-glow)" stroke="url(#fe-g)" stroke-width="13" stroke-linecap="round" fill="none">
+      <path d="M54 50 H112"/>
+      <path d="M54 50 V122"/>
+      <path d="M54 86 H96"/>
+    </g>
+    <circle cx="54" cy="50" r="15" fill="#A855F7"/><circle cx="54" cy="50" r="7" fill="#F5F3FF"/>
+    <circle cx="124" cy="50" r="10" fill="#3B82F6"/>
+    <circle cx="107" cy="86" r="9" fill="#38BDF8"/>
+    <circle cx="54" cy="132" r="9" fill="#2DD4BF"/>
+  </g>
+</svg>
