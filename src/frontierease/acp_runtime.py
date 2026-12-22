@@ -267,9 +267,7 @@ async def run_local_acp(
                 # The advice on signing in names a command of the library that does not exist here.
                 reason = "" if exc.code == ErrorCode.AUTH_REQUIRED else exc.message
                 prefix = f"ACP handshake with {descriptor.id} failed: "
-                raise BackendError(
-                    handshake_error, detail=_start_failure(reason.removeprefix(prefix))
-                ) from None
+                raise BackendError(handshake_error, detail=_start_failure(reason.removeprefix(prefix))) from None
             finally:
                 # The runtime and service lease belong to this session until all of its teardown finishes.
                 cleanup = asyncio.create_task(_close_session(session))
