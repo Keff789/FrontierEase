@@ -155,11 +155,17 @@ async def test_putting_them_back_replaces_a_link_and_a_missing_folder(tmp_path: 
         'Path("tests/test_given.py").unlink(); Path("tests").chmod(0o555)\n',
     ],
 )
-async def test_what_cannot_be_put_back_does_not_pass(tmp_path: Path, block: str) -> None:
+@pytest.mark.parametrize("during_the_check", [False, True])
+async def test_what_cannot_be_put_back_does_not_pass(tmp_path: Path, block: str, during_the_check: bool) -> None:
     """The original is written by FrontierEase itself, outside the sandbox: a worker must not choose where."""
     outside = tmp_path / "outside"
     outside.mkdir()
-    service, workspace = _service(tmp_path, RIGHT + block.replace("@OUTSIDE@", str(outside)) + "reply()")
+    block = block.replace("@OUTSIDE@", str(outside))
+    body = RIGHT + block
+    if during_the_check:
+        own = "from pathlib import Path\ndef test_own():\n    assert calc.answer() == 42\n    " + block
+        body = _code(42) + _test(own)
+    service, workspace = _service(tmp_path, body + "reply()")
     result = await run(service, workspace, **_package(**ACCEPT))
     check = result["verification"]
     assert check["status"] == "failed" and check["accept"] == "failed" and "put back" in check["output_tail"]
