@@ -106,6 +106,8 @@ def _tool(
 
 _DELEGATION_TOOLS = {"delegate", "delegate_async", "delegate_blocking"}
 _DESCRIPTION_LIMIT = 600
+# Only the first few workers fit into that, so the ones for normal packages come first and those with a quota last.
+_LISTING_ORDER = ("standard", "strong", "off", "reserve")
 _REVIEW_ENUM_DIMENSIONS: tuple[FeedbackDimension, ...] = (
     "caller_evaluation",
     "requirement_completeness",
@@ -424,7 +426,13 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
         "list_providers": service.list_providers,
         "health_check": service.health_check,
     }
-    agents = {key: agent for key, agent in sorted(service.config.agents.items()) if agent.enabled}
+    agents = {
+        key: agent
+        for key, agent in sorted(
+            service.config.agents.items(), key=lambda item: (_LISTING_ORDER.index(item[1].routing), item[0])
+        )
+        if agent.enabled
+    }
     tools = _make_tools(
         list(agents),
         sorted(service.config.verification_commands),

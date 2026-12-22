@@ -90,3 +90,18 @@ async def test_delegate_discovery_is_bounded_and_server_specific(
                 assert result.isError
                 assert json.loads(result.content[0].text) == {"ok": False, "error": {"code": "invalid_arguments"}}
     execute.assert_not_awaited()
+
+
+async def test_the_first_choice_comes_first_and_reserves_last(tmp_path: Path) -> None:
+    hint = "x" * 150
+    agents = {
+        name: AgentConfig(backend="codex", hint=hint, routing=routing)
+        for name, routing in (("a", "reserve"), ("b", "off"), ("c", "strong"), ("e", "standard"), ("d", "standard"))
+    }
+    service = Service(AppConfig(agents=agents), TelemetryStore(tmp_path / "telemetry.sqlite3"))
+    async with create_connected_server_and_client_session(mcp_server.make_server(service)) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    for name in _DELEGATE:
+        assert tools[name].inputSchema["properties"]["agent"]["enum"] == ["d", "e", "c", "b", "a", "auto"]
+        description = tools[name].description or ""
+        assert f"Agents: d – {hint}; e – {hint}" in description and "a – " not in description
