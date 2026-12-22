@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from . import pytest_output
 from .errors import BackendError
 from .telemetry import TaskMetrics
 
@@ -26,12 +27,6 @@ WRITE_TOOLS = (*READ_TOOLS, "edit", "write")
 _MUTATING = frozenset({"edit", "write"})
 _THINKING = frozenset({"off", "minimal", "low", "medium", "high", "xhigh"})
 _MAX = 2**63 - 1
-_TEST_SUMMARY = re.compile(r"\b(?:no tests ran|\d+ (?:failed|errors?|passed))\b")
-_TEST_COUNTS = (
-    ("failed", re.compile(r"\b(\d+) failed\b")),
-    ("errors", re.compile(r"\b(\d+) errors?\b")),
-    ("passed", re.compile(r"\b(\d+) passed\b")),
-)
 PI_SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # Tool calls kept for diagnostics: enough to see what a stuck or cancelled worker was doing, short enough to log.
 MAX_PI_RECENT_TOOLS = 20
@@ -118,11 +113,14 @@ class PiStreamFilter:
     path for file tools, the first word of the command for `bash`, and nothing else for other tools.
     """
 
-    def __init__(self, stall_test_runs: int | None = None) -> None:
+    def __init__(self, stall_test_runs: int | None = None, known_failures: frozenset[str] = frozenset()) -> None:
         self._pending = b""
-        # Stall detection (opt-in): consecutive shell test runs that did not lower the best failure count.
+        # Stall detection (opt-in): consecutive shell test runs that showed nothing new. `known_failures` names
+        # tests that failed before the worker started and are not its job.
         self.stall_test_runs = stall_test_runs
+        self.known_failures = known_failures
         self.stalled: dict[str, Any] | None = None
+        self._outcomes: dict[frozenset[str] | int, int] = {}
         self._best_failed: int | None = None
         self._streak = 0
         self.recent_tools: deque[tuple[str, str]] = deque(maxlen=MAX_PI_RECENT_TOOLS)
@@ -169,10 +167,11 @@ class PiStreamFilter:
             kept = {"type": kind, "toolCallId": event.get("toolCallId"), "toolName": event.get("toolName"),
                     "isError": bool(event.get("isError"))}
             if event.get("toolName") == "bash":
-                tests = _pytest_summary(_tool_result_text(event.get("result")))
+                output = _tool_result_text(event.get("result"))
+                tests = pytest_output.summary(output)
                 if tests is not None:
                     kept["tests"] = tests
-                    self._observe_tests(tests["failed"])
+                    self._observe_tests(tests, pytest_output.failed_tests(output))
         elif kind == "agent_settled":
             kept = {"type": kind, "aborted": bool(event.get("aborted"))}
         return json.dumps(kept).encode("utf-8") + b"\n" if kept is not None else b""
@@ -187,20 +186,35 @@ class PiStreamFilter:
             detail = path if isinstance(path, str) else ""
         self.recent_tools.append((str(name)[:MAX_PI_TOOL_TEXT], detail[:MAX_PI_TOOL_TEXT]))
 
-    def _observe_tests(self, failures: int) -> None:
-        """Track progress across shell test runs; a streak without improvement marks the worker stalled."""
+    def _observe_tests(self, tests: dict[str, int], names: frozenset[str] | None) -> None:
+        """Track progress across shell test runs; a streak of runs that show nothing new marks the worker stalled.
+
+        A run shows nothing new when the same tests failed before, with at least as many passing tests, since the
+        last clean run. Failure counts of different test selections say nothing about each other: after a clean run
+        of its own tests, a worker may well run the whole suite and meet failures that were there all along.
+        """
         if self.stall_test_runs is None or self.stalled is not None:
             return
-        best = self._best_failed
-        if best is None or failures < best:
-            self._best_failed = failures
+        failed = tests["failed"]
+        if names is not None:
+            names -= self.known_failures
+            failed = len(names)
+        elif 0 < failed <= len(self.known_failures):
+            return  # possibly only failures that were there before; the output does not name them
+        if failed == 0:
+            self._outcomes.clear()
+            self._best_failed = None
             self._streak = 0
-        elif failures == 0:
+            return
+        self._best_failed = failed if self._best_failed is None else min(self._best_failed, failed)
+        outcome = failed if names is None else names
+        if tests["passed"] > self._outcomes.get(outcome, -1):
+            self._outcomes[outcome] = tests["passed"]
             self._streak = 0
-        else:
-            self._streak += 1
-            if self._streak >= self.stall_test_runs:
-                self.stalled = {"reason": "no_test_progress", "best_failed": best}
+            return
+        self._streak += 1
+        if self._streak >= self.stall_test_runs:
+            self.stalled = {"reason": "no_test_progress", "best_failed": self._best_failed}
 
 
 def _tool_result_text(result: object) -> str:
@@ -211,21 +225,6 @@ def _tool_result_text(result: object) -> str:
         for block in (content if isinstance(content, list) else [])
         if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
     )
-
-
-def _pytest_summary(text: str) -> dict[str, int] | None:
-    """Reduce the last pytest summary line in a shell result to bounded counts; None means no test ran."""
-    line = None
-    for candidate in text.splitlines():
-        if _TEST_SUMMARY.search(candidate):
-            line = candidate
-    if line is None:
-        return None
-    counts: dict[str, int] = {}
-    for name, pattern in _TEST_COUNTS:
-        match = pattern.search(line)
-        counts[name] = min(int(match.group(1)), _MAX) if match else 0
-    return {"failed": min(counts["failed"] + counts["errors"], _MAX), "passed": counts["passed"]}
 
 
 def _count(value: object) -> int:

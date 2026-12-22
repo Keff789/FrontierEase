@@ -51,9 +51,16 @@ from .feedback import (
 from .scheduler import SharedScheduler
 from .telemetry import TaskMetrics, TaskMetricsValues, TelemetryStore
 from .isolation import ISOLATION_DIR, IsolatedCopy, IsolationError, apply_changes, create_copy, remove_copy
-from .templates import apply_template, render_template, resolve_templates
+from .templates import apply_template, render_template, resolve_templates, split_values
 from .verification import (
+    Baseline,
+    VerifyRequest,
+    absent_files,
+    baseline_request,
     build_repair_prompt,
+    covers,
+    failing_before,
+    names_tests,
     run_verification,
     supports_session_continuation,
     validate_verification,
@@ -92,10 +99,22 @@ OUTPUT_LIMIT_CONTINUATION = (
     "Your previous reply stopped at the output limit. Continue the same task from where you stopped: do not repeat "
     "finished work, and write remaining or long files in several smaller parts with separate edit or write calls."
 )
+# Same form as a worker's own report, so callers read it the same way.
+_STOPPED_REPORT = (
+    "CHANGED: see the changed files\n"
+    "CHECKS: the acceptance check passes, although the worker was stopped ({code}) before it reported\n"
+    "OPEN: look for unfinished parts the check does not cover"
+)
 _FALLBACK_PREFIX = (
     "A previous worker attempted this task in this workspace and {outcome}. Files may already be partly written. "
     "Inspect the current state first, then complete and fix the task.\n\n"
 )
+# Told to the worker before it starts, so it does not look for the cause of failures that were there all along.
+_KNOWN_FAILURES_NOTE = (
+    "These tests already failed before you started{role}: {names}. Do not work on them unless the task is about them."
+)
+_NOT_COUNTED = ", and the acceptance check does not count them"
+MAX_NOTED_FAILURES = 20
 # Refusals before a worker ran say nothing about the worker; another worker would be refused the same way.
 _MAX_ESCALATIONS = 2
 _QUOTA_ERRORS = frozenset({"acp_usage_limited"})
@@ -121,11 +140,17 @@ _PEER_REVIEW_FIX = (
 MAX_OUTSIDE_PATHS = 10
 # Unapplied deletions named in an isolation report; the total still tells the caller the real count.
 MAX_UNAPPLIED_DELETIONS = 10
-# Failures after which the files are not worth checking: nothing ran, or the deadline is already spent.
+_DEADLINE_ERRORS = frozenset({"timeout", "timed_out", "backend_timeout"})
+# FrontierEase stopped the worker, which may have been finished: its work counts if the acceptance check passes.
+_STOPPED_EARLY = frozenset({"task_timeout", "inactivity_timeout", "worker_stalled"})
+# Failures after which the files are not worth checking: nothing ran.
 _NO_VERIFY_AFTER_FAILURE = frozenset(
-    {"timeout", "timed_out", "backend_timeout", "task_timeout", "queue_timeout", "service_closed",
-     "sandbox_unavailable", "backend_unavailable", "backend_unreachable", "acp_usage_limited", "prompt_too_large"}
+    {"queue_timeout", "service_closed", "sandbox_unavailable", "backend_unavailable", "backend_unreachable",
+     "acp_usage_limited", "prompt_too_large"}
 )
+# What failed before the first worker of a routed package; a fallback worker must not be excused for the mess the
+# first one left behind.
+_package_baseline: ContextVar[list[frozenset[str]] | None] = ContextVar("package_baseline", default=None)
 
 
 def resolve_declared_paths(raw: Any, workspace: Path, write: bool) -> tuple[Path, ...] | None:
@@ -235,6 +260,28 @@ def _merge_agent_metrics(first: TaskMetricsValues, second: TaskMetricsValues) ->
         else:
             merged[key] = value
     return merged  # type: ignore[return-value]
+
+
+def _known_metrics(metrics: TaskMetrics | None) -> TaskMetricsValues:
+    """The measured fields of a failed run, in the form a result carries them."""
+    values = {name: value for name, value in asdict(metrics).items() if value is not None} if metrics else {}
+    return cast(TaskMetricsValues, values)
+
+
+def _known_failures_note(baseline: Baseline) -> str:
+    """Tell the worker what already fails. Once some failures are excused, the others are the package's own tests."""
+    names = sorted(baseline.excused or baseline.failed)
+    listed = ", ".join(name[:200] for name in names[:MAX_NOTED_FAILURES])
+    if len(names) > MAX_NOTED_FAILURES:
+        listed += f" and {len(names) - MAX_NOTED_FAILURES} more"
+    return _KNOWN_FAILURES_NOTE.format(role=_NOT_COUNTED if baseline.excused else "", names=listed)
+
+
+def _missing_files(workspace: Path, work_dir: Path, paths: tuple[Path, ...] | None, before: Any) -> list[str]:
+    """Declared files that neither existed before nor were written: the worker was stopped too early."""
+    names = [path.relative_to(workspace).as_posix() for path in paths or ()]
+    known = before.files if before is not None and before.files is not None else {}
+    return [name for name in names if name not in known and not (work_dir / name).exists()]
 
 
 def _review_defects(reply: str) -> list[str]:
@@ -769,6 +816,13 @@ class Service:
             await self._release_route(key)
 
     async def _execute_routed(self, arguments: OperationArguments) -> dict[str, Any]:
+        token = _package_baseline.set([])
+        try:
+            return await self._route(arguments)
+        finally:
+            _package_baseline.reset(token)
+
+    async def _route(self, arguments: OperationArguments) -> dict[str, Any]:
         args = cast(OperationArguments, {k: v for k, v in arguments.items() if k not in {"difficulty", "fallback_agent"}})
         difficulty = str(arguments.get("difficulty", "normal"))
         fallback = arguments.get("fallback_agent")
@@ -1106,6 +1160,7 @@ class Service:
                 self._native_states[data_directory] = tracking
                 self._native_inflight.add(data_directory)
             started = time.perf_counter()
+            ended: float | None = None
             before_snapshot = await _safe_snapshot(workspace) if write else None
             # A pi worker with a shell can modify or delete any file through bash, so it always writes in a
             # private copy: neither the profile default nor isolate: false may share the real workspace.
@@ -1125,37 +1180,26 @@ class Service:
                     raise BackendError(exc.code) from None
             work_dir = copy.path if copy is not None else workspace
             succeeded = False
+            baseline = Baseline()
+            absent = absent_files(verify_req, workspace) if verify_req is not None else []
+
+            async def _check() -> dict[str, Any]:
+                assert verify_req is not None
+                return await run_verification(verify_req, work_dir, *([baseline] if baseline.failed else []))
 
             async def _invoke_worker(
                 worker_prompt: str, resume_id: str | None, worker_write: bool = write
             ) -> cli.AgentResult:
+                options: dict[str, Any] = {}
                 if data_directory is not None:
-                    run = cli.run_agent(
-                        agent,
-                        worker_prompt,
-                        work_dir,
-                        worker_write,
-                        model,
-                        timeout,
-                        endpoint=endpoint,
-                        resume_session_id=resume_id,
-                        opencode_data_directory=data_directory,
-                    )
-                elif resume_id is None:
-                    run = cli.run_agent(
-                        agent, worker_prompt, work_dir, worker_write, model, timeout, endpoint=endpoint
-                    )
-                else:
-                    run = cli.run_agent(
-                        agent,
-                        worker_prompt,
-                        work_dir,
-                        worker_write,
-                        model,
-                        timeout,
-                        endpoint=endpoint,
-                        resume_session_id=resume_id,
-                    )
+                    options["opencode_data_directory"] = data_directory
+                if resume_id is not None or data_directory is not None:
+                    options["resume_session_id"] = resume_id
+                if agent.backend == "pi" and baseline.excused:
+                    options["known_failures"] = baseline.excused
+                run = cli.run_agent(
+                    agent, worker_prompt, work_dir, worker_write, model, timeout, endpoint=endpoint, **options
+                )
                 if agent.backend == "acp":
                     worker_result = await run
                 else:
@@ -1169,47 +1213,84 @@ class Service:
                 return worker_result
 
             try:
+                if verify_req is not None and write and args.get("session_handle") is None:
+                    baseline = await self._baseline(args, verify_req, work_dir, isolated=copy is not None)
+                    noted = prompt + "\n\n" + _known_failures_note(baseline) if baseline.failed else prompt
+                    if len(noted.encode("utf-8")) <= cli.MAX_PROMPT_BYTES:
+                        prompt = noted
+                    started = time.perf_counter()
                 try:
-                    result = await _invoke_worker(prompt, resume_session_id)
-                except BackendError as exc:
-                    # One automatic continuation when a reply was cut at the output limit; the session keeps the
-                    # work done so far, so the worker writes the rest in smaller parts.
-                    if exc.code != "output_limit" or exc.session_id is None or not supports_session_continuation(
-                        agent
-                    ):
-                        if (
-                            verify_req is not None
-                            and write
-                            and verification_out is not None
-                            and exc.code not in _NO_VERIFY_AFTER_FAILURE
+                    try:
+                        result = await _invoke_worker(prompt, resume_session_id)
+                    except BackendError as exc:
+                        # One automatic continuation when a reply was cut at the output limit; the session keeps the
+                        # work done so far, so the worker writes the rest in smaller parts.
+                        if exc.code != "output_limit" or exc.session_id is None or not supports_session_continuation(
+                            agent
                         ):
-                            # The run failed but may have left usable files: check them, so the caller (or the
-                            # fallback worker) knows whether the result already passes.
-                            verification_out.update(await run_verification(verify_req, work_dir))
+                            raise
+                        cut_metrics = _known_metrics(exc.metrics)
+                        continued = await _invoke_worker(
+                            _with_report_contract(OUTPUT_LIMIT_CONTINUATION, enabled=contract_enabled), exc.session_id
+                        )
+                        result = replace(continued, metrics=_merge_agent_metrics(cut_metrics, continued.metrics))
+                except (TimeoutError, BackendError) as exc:
+                    # The run failed but may have left usable files: check them, so the caller (or the fallback
+                    # worker) knows whether the result already passes.
+                    ended = time.perf_counter()
+                    code = exc.code if isinstance(exc, BackendError) else "task_timeout"
+                    if code in _DEADLINE_ERRORS:
+                        code = "task_timeout"
+                    if verify_req is None or not write or verification_out is None or code in _NO_VERIFY_AFTER_FAILURE:
                         raise
-                    cut_metrics = (
-                        {k: v for k, v in asdict(exc.metrics).items() if v is not None} if exc.metrics else {}
-                    )
-                    continued = await _invoke_worker(
-                        _with_report_contract(OUTPUT_LIMIT_CONTINUATION, enabled=contract_enabled), exc.session_id
-                    )
-                    result = replace(
-                        continued, metrics=_merge_agent_metrics(cast(TaskMetricsValues, cut_metrics), continued.metrics)
-                    )
+                    after_failure = await _safe_snapshot(work_dir)
+                    if before_snapshot is not None and after_failure is not None:
+                        if diff_workspace_changes(before_snapshot, after_failure).files == ():
+                            raise  # nothing changed, nothing to check
+                    ver = await _check()
+                    verification_out.update(ver)
+                    if code not in _STOPPED_EARLY or ver["status"] != "passed":
+                        raise
+                    missing = _missing_files(workspace, work_dir, paths, before_snapshot)
+                    if missing:
+                        verification_out["missing_files"] = missing
+                        raise
+                    # It never said that it was finished. A check that passes without the work as well would let half a
+                    # change through.
+                    proven = bool(baseline.failed - baseline.excused) or any((work_dir / name).exists() for name in absent)
+                    if not proven and (copy is None or await self._passes_without(verify_req, baseline, workspace)):
+                        verification_out["inconclusive"] = True
+                        raise
+                    # The worker did not get to report, but its work meets the caller's criterion: deliver it and say so.
+                    if code == "task_timeout":
+                        record_timeout("task", "task", timeout)
+                    verification_out["worker_stopped"] = code
+                    if verification_metrics is not None:
+                        verification_metrics.update(verification_ms=ver["duration_ms"], repair_attempts=0)
+                    if peer_review_enabled and peer_review_out is not None:
+                        peer_review_out["status"] = "skipped"  # no session is left that could fix anything
+                    succeeded = True
+                    known = exc if isinstance(exc, BackendError) else None
+                    return cli.AgentResult(
+                        _STOPPED_REPORT.format(code=code),
+                        known.agent_version if known is not None else None,
+                        _known_metrics(known.metrics if known is not None else None)
+                        or {"backend_roundtrip_ms": (ended - started) * 1000},
+                    ), None
                 handle = self._remember_session(
                     result.session_id, args, agent, model, data_directory=data_directory, scope=scope
                 )
                 if verify_req is not None:
-                    ver = await run_verification(verify_req, work_dir)
+                    ver = await _check()
                     total_verification_ms = float(ver["duration_ms"])
                     repair_attempts_used = 0
                     if ver["status"] == "failed" and verify_req.repair_attempts == 1 and result.session_id is not None:
                         if handle is not None:
                             self._sessions.pop(handle, None)
-                        repair_prompt = _with_report_contract(
-                            build_repair_prompt(verify_req.command_id, ver["output_tail"]),
-                            enabled=contract_enabled,
-                        )
+                        failure = build_repair_prompt(verify_req.command_id, ver["output_tail"])
+                        if baseline.failed:
+                            failure += "\n" + _known_failures_note(baseline)
+                        repair_prompt = _with_report_contract(failure, enabled=contract_enabled)
                         if len(repair_prompt.encode("utf-8")) > cli.MAX_PROMPT_BYTES:
                             raise BackendError("prompt_too_large")
                         repair_result = await _invoke_worker(repair_prompt, result.session_id)
@@ -1221,7 +1302,7 @@ class Service:
                             result.session_id, args, agent, model, data_directory=data_directory, scope=scope
                         )
                         repair_attempts_used = 1
-                        ver = await run_verification(verify_req, work_dir)
+                        ver = await _check()
                         total_verification_ms += float(ver["duration_ms"])
                     if verification_out is not None:
                         verification_out.update(ver)
@@ -1282,7 +1363,7 @@ class Service:
                                 if verify_req is not None:
                                     # The fix turn may have broken the accepted work: check it again, like the
                                     # repair path does, and let a failed re-check mark the fix as failed.
-                                    ver = await run_verification(verify_req, work_dir)
+                                    ver = await _check()
                                     total_verification_ms += float(ver["duration_ms"])
                                     if verification_out is not None:
                                         verification_out.update(ver)
@@ -1297,7 +1378,7 @@ class Service:
                 succeeded = verification_out is None or verification_out.get("status") != "failed"
                 return result, handle
             except (TimeoutError, BackendError) as exc:
-                if isinstance(exc, BackendError) and exc.code not in {"timeout", "timed_out", "backend_timeout"}:
+                if isinstance(exc, BackendError) and exc.code not in _DEADLINE_ERRORS:
                     raise
                 record_timeout("task", "task", timeout)
                 raise BackendError(
@@ -1305,7 +1386,7 @@ class Service:
                     metrics=(
                         exc.metrics
                         if isinstance(exc, BackendError) and exc.metrics is not None
-                        else TaskMetrics(backend_roundtrip_ms=(time.perf_counter() - started) * 1000)
+                        else TaskMetrics(backend_roundtrip_ms=((ended or time.perf_counter()) - started) * 1000)
                     ),
                 ) from None
             finally:
@@ -1338,6 +1419,44 @@ class Service:
                     self._native_inflight.discard(data_directory)
                     if not any(item.data_directory == data_directory for item in self._sessions.values()):
                         self._discard_native_state(data_directory)
+
+    async def _baseline(
+        self, args: OperationArguments, request: VerifyRequest, work_dir: Path, *, isolated: bool
+    ) -> Baseline:
+        """Run the acceptance check once before the worker starts and note what fails already.
+
+        A failure is excused only if the package says which tests it has to make pass and this is none of them.
+        Without that, the failing test may be the very thing to fix. In a shared workspace it may also be left over
+        from an earlier attempt, so there it is reported but not excused.
+        """
+        template = self.templates.get(args["template"]) if args.get("template") is not None else None
+        named = (args.get("vars") or {}).get("tests") if template is not None and "tests" in template.variables else None
+        targets = tuple(split_values(named)) if isinstance(named, str) else ()
+        earlier = _package_baseline.get()
+        if earlier:
+            failed = earlier[0]
+        else:
+            limited = baseline_request(request, work_dir, targets)
+            failed = await failing_before(limited, work_dir) if limited is not None else frozenset()
+            if earlier is not None:
+                earlier.append(failed)
+        if not isolated or not targets or not all(names_tests(target) for target in targets):
+            return Baseline(failed)
+        return Baseline(
+            failed, frozenset(test for test in failed if not any(covers(target, test) for target in targets))
+        )
+
+    async def _passes_without(self, request: VerifyRequest, baseline: Baseline, workspace: Path) -> bool:
+        """Whether the check also passes on the workspace without the worker's changes, or this cannot be told."""
+        try:
+            original = await asyncio.to_thread(create_copy, workspace, uuid.uuid4().hex)
+        except IsolationError:
+            return True
+        try:
+            check = await run_verification(request, original.path, baseline)
+        finally:
+            await asyncio.to_thread(remove_copy, original)
+        return check["status"] not in {"failed", "timed_out"}
 
     async def _finish_copy(
         self,

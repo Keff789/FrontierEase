@@ -315,9 +315,11 @@ class JobManager:
         if isinstance(isolation, dict):
             # Compact: how many files reached the workspace, plus anything the caller must look at.
             compact: dict[str, Any] = {"applied": len(isolation.get("applied") or [])}
-            for key in ("conflicts", "skipped"):
+            for key in ("conflicts", "skipped", "deletions_not_applied"):
                 if isolation.get(key):
                     compact[key] = isolation[key][:MAX_ISOLATION_PATHS]
+            if isolation.get("deletions_not_applied_total"):
+                compact["deletions_not_applied_total"] = isolation["deletions_not_applied_total"]
             if isolation.get("kept"):
                 compact["kept"] = isolation["kept"]
             result["isolation"] = compact

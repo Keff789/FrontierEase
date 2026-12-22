@@ -497,7 +497,7 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
             result = {"ok": False, "error": {"code": exc.code}}
             if exc.code == "invalid_verification" and name in _DELEGATION_TOOLS:
                 result["error"]["verify_rules"] = service.verification_rules()
-            if exc.code == "invalid_template" and exc.detail:
+            if exc.detail:
                 result["error"]["detail"] = exc.detail
         except Exception:
             result = {"ok": False, "error": {"code": "internal_error"}}

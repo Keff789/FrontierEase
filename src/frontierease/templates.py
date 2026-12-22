@@ -212,7 +212,7 @@ def _invalid(template: PromptTemplate | None, templates: Mapping[str, PromptTemp
     return BackendError("invalid_template", detail={"required": list(template.required), "optional": optional})
 
 
-def _split(value: str) -> list[str]:
+def split_values(value: str) -> list[str]:
     # Callers separate file lists with commas, spaces or newlines.
     return [part for part in re.split(r"[,\s]+", value) if part]
 
@@ -242,12 +242,12 @@ def apply_template(arguments: Mapping[str, Any], templates: Mapping[str, PromptT
     elif result.get("write"):
         raise _invalid(template, templates)
     if result.get("write") and template.path_vars and result.get("paths") is None:
-        paths = [path for key in template.path_vars if key in values for path in _split(values[key])]
+        paths = [path for key in template.path_vars if key in values for path in split_values(values[key])]
         if paths:
             result["paths"] = paths
     verify = result.get("verify")
     if isinstance(verify, Mapping) and template.verify_vars and not verify.get("args"):
-        args = [item for key in template.verify_vars if key in values for item in _split(values[key])]
+        args = [item for key in template.verify_vars if key in values for item in split_values(values[key])]
         if args:
             result["verify"] = {**verify, "args": args}
     return result

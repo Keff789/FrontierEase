@@ -78,7 +78,7 @@ A write template where the worker drafts a specification file from a short brief
 
 ### Pi stall detection
 
-`AgentConfig` fields `pi_stall_test_runs` (2–50, requires `pi_shell`) and `pi_stall_seconds` (30–3600) stop a stalled worker early with error code `worker_stalled`, letting the fallback chain take over instead of waiting for the full timeout.
+`AgentConfig` fields `pi_stall_test_runs` (2–50, requires `pi_shell`) and `pi_stall_seconds` (30–3600) stop a stalled worker early with error code `worker_stalled`, letting the fallback chain take over instead of waiting for the full timeout. A shell test run counts towards `pi_stall_test_runs` only if it shows nothing new: the same tests failed before, with no more passing tests, since the last clean run. Work that passes the acceptance check is delivered even though the worker was stopped.
 
 ~~~yaml
 agents:

@@ -4,6 +4,13 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- Pytest checks run once before the worker starts, limited to the tests that exist and are not the package's own (at most 120 s; nothing extra when the check covers only its own tests). The worker is told what already fails. The result counts such failures as `known_failures` and names `new_failures`. If the package names the tests it has to make pass (template variable `tests`) and works in a private copy, known failures in other tests no longer fail the check.
+- Work of a worker that was stopped (`task_timeout`, `inactivity_timeout`, `worker_stalled`) is checked as well. If the acceptance check passes, would not pass without the work, and every declared file exists, the package succeeds and is applied; `verification.worker_stopped` names the reason. Before, finished work was thrown away when the deadline hit. A check that passes either way says nothing about a worker that never reported: the error stays, marked `verification.inconclusive`.
+- Stall detection compares like with like: a shell test run counts as standstill only if the same tests failed before, with no more passing tests, since the last clean run. Before, failure counts of different test selections were compared, so a worker that ran the whole suite after its own tests had passed could be stopped by mistake. Known failures do not count.
+- Fixed: the reason of a failed worker (`error.detail`, promised since 0.5.1) and the session of a reply cut at the output limit were lost, so the caller saw only a code and the automatic continuation never ran.
+- Fixed: `invalid_paths` and other errors of one `batch` item now name the item, not only `invalid_template`.
+- Fixed: job results list `deletions_not_applied`; before, the caller saw the file as deleted although it was still there.
+
 ## [0.8.1] - 2026-12-15
 
 - The `feature` template ends with a check that every created or changed code module has a test file; missing test files are written and run before the worker finishes. In the XL benchmark (one `feature` package to a pi worker with a shell) two of four runs had missed test files before; three runs with the check all passed the acceptance check.
