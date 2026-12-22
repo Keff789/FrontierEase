@@ -251,6 +251,16 @@ async def test_a_crashed_worker_leaves_no_bent_test_behind(tmp_path: Path, monke
     assert (workspace / "tests/test_given.py").read_text() == GIVEN
 
 
+async def test_a_bent_test_is_named_even_if_the_repair_leaves_it_alone(tmp_path: Path) -> None:
+    bends = _code(7) + "    " + ALIBI + "    " + _test("def test_answer():\n    pass\n", "test_given.py")
+    body = 'if "--session" in sys.argv:\n    ' + _code(42) + "    " + OWN + "    reply(prompt)\nelse:\n    "
+    service, workspace = _service(tmp_path, body + bends + "    reply()\n", pi_session_continuation=True)
+    result = await run(service, workspace, **_package(**ACCEPT), verbose=True)
+    check = result["verification"]
+    assert check["status"] == "passed" and check["accept_restored"] == ["tests/test_given.py"]
+    assert "so your changes to them were undone: tests/test_given.py\n" in result["response"]["result"]
+
+
 async def test_a_repair_turn_learns_which_of_them_failed(tmp_path: Path) -> None:
     body = 'if "--session" in sys.argv:\n    ' + _code(42) + "    " + OWN
     body += '    reply(str("tests/test_given.py::test_answer" in prompt))\nelse:\n    '

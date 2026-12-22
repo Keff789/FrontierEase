@@ -138,6 +138,8 @@ def build_repair_prompt(request: VerifyRequest, report: Mapping[str, Any]) -> st
         details += f"\nOutput until then:\n{printed}" if printed else ""
     else:
         outcome, details = "failed", f"Output:\n{printed}"
+    if "accept_restored" in report:
+        details += "\nThese tests are given, so your changes to them were undone: " + ", ".join(report["accept_restored"])
     return (
         f"Verification '{request.command_id}' {outcome}, so your work is not accepted yet.\n"
         f"{details}\n"

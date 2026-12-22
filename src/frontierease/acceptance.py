@@ -158,7 +158,8 @@ class Acceptance:
         # What is known about these tests on the files from before the work.
         self._given_before: str | None = None
         self._own_show_work: bool | None = None
-        # The most tests that any check of this package ran.
+        # What the checks of this package have seen so far: tests of the caller that were bent, and the most tests.
+        self._bent: set[str] = set()
         self._ran = 0
         self._seconds = 0.0  # what the last check took
 
@@ -225,8 +226,9 @@ class Acceptance:
                 report.update(status="failed", accept="failed", exit_code=None, output_tail=_NOT_RESTORED)
             else:
                 await self._run_given(self.given.request, report)
-                if restored or again:
-                    report["accept_restored"] = sorted({*restored, *again})
+                self._bent.update(restored, again)
+                if self._bent:
+                    report["accept_restored"] = sorted(self._bent)
         self._seconds = report["duration_ms"] / 1000
         if report["status"] in _NOT_FAILING:
             await self._weigh(report)
