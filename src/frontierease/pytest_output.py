@@ -99,7 +99,7 @@ def tally(text: str) -> dict[str, int]:
     for name, number in found:
         if name in _KINDS and number:
             counts[_KINDS[name]] = counts.get(_KINDS[name], 0) + number
-    if counts and from_letters:
+    if from_letters:
         # A file that is skipped as a whole has no letter.
         named = sum(int(skip.group(1)) for skip in _lines(_SKIPPED, text))
         if named > counts.get("skipped", 0):

@@ -39,6 +39,7 @@ MORE_FILE = "tests/test_more.py"
         # `-q` twice: letters only, and none for a file that is skipped as a whole
         (".s-xXuE [ 50%]\nF [100%]\n=== FAILURES ===\nF", {"passed": 2, "skipped": 2, "xfailed": 1, "subtests_passed": 1, "failed": 2}),
         (".s [100%]\n=== short test summary info ===\nSKIPPED [1] a.py:1: x\nSKIPPED [2] b.py:1: y", {"passed": 1, "skipped": 3}),
+        ("=== short test summary info ===\nSKIPPED [1] a.py:1: x", {"skipped": 1}),
         ("no tests ran in 0.01s", {}),
         ("3 deselected in 0.01s", {}),
         ("all 3 passed, 2 skipped", {}),  # not a line of pytest
@@ -136,6 +137,16 @@ async def test_a_check_without_a_test_that_passed_says_nothing(tmp_path: Path, u
     assert report["status"] == "inconclusive" and report["exit_code"] == 0 and "passed" not in report["tests"]
 
 
+@pytest.mark.parametrize("option", ["-q", "-qq"])
+async def test_a_check_that_finds_no_test_at_all_fails(tmp_path: Path, unsandboxed: None, option: str) -> None:
+    (tmp_path / "test_own.py").write_text("import pytest\npytest.importorskip('no_such_module')\n")
+    report = await run_verification(_pytest(option), tmp_path)
+    assert (report["status"], report["exit_code"], report["tests"]) == ("inconclusive", 5, {"skipped": 1})
+    (tmp_path / "test_own.py").write_text("")
+    report = await run_verification(_pytest(option), tmp_path)
+    assert (report["status"], report["exit_code"]) == ("failed", 5) and "tests" not in report
+
+
 async def test_only_a_few_reasons_are_named(tmp_path: Path, unsandboxed: None) -> None:
     tests = [f"@pytest.mark.skip(reason='{n} {'x' * 300}')\ndef test_{n}(): pass\n" for n in range(8)]
     (tmp_path / "test_a.py").write_text("import pytest\ndef test_fine(): pass\n" + "".join(tests))
@@ -198,12 +209,14 @@ async def test_one_file_that_never_ran_is_named(tmp_path: Path, tests: str, flag
 
 
 @needs_sandbox
-async def test_a_check_that_finds_no_test_fails(tmp_path: Path) -> None:
-    """As before: pytest itself calls it a failure if a file skips itself and nothing else is left."""
+async def test_a_file_that_skips_itself_counts_like_skipped_tests(tmp_path: Path) -> None:
+    """pytest calls it a failure if nothing else is left, but a repair or another worker would not help."""
     service, workspace = _service(tmp_path, _code(42) + _test(WHOLE_FILE) + "reply()")
-    check = (await run(service, workspace, **_package()))["verification"]
-    assert check["status"] == "failed" and check["exit_code"] == 5
-    assert check["skip_reasons"] == [f"[1] {OWN_FILE}: needs Node 22"]
+    result = await run(service, workspace, **_package())
+    check = result["verification"]
+    assert (check["status"], check["exit_code"], check["all_skipped"]) == ("inconclusive", 5, [OWN_FILE])
+    assert check["skip_reasons"] == [f"[1] {OWN_FILE}: needs Node 22"] and result["metrics"]["repair_attempts"] == 0
+    assert "return 42" in (workspace / "calc.py").read_text()
 
 
 @needs_sandbox
@@ -214,7 +227,7 @@ async def test_the_callers_tests_must_run_as_well(tmp_path: Path) -> None:
     check = result["verification"]
     assert (check["status"], check["accept"]) == ("inconclusive", "inconclusive")
     assert check["accept_tests"] == {"skipped": 1} and check["tests"] == {"passed": 1}
-    assert check["skip_reasons"] == ["[1] tests/test_given.py: needs Node 22"]
+    assert check["accept_skip_reasons"] == ["[1] tests/test_given.py: needs Node 22"] and "skip_reasons" not in check
     # Nothing speaks against the work, so the caller finds it in the workspace.
     assert result["ok"] and (workspace / OWN_FILE).exists() and "kept" not in result["isolation"]
 
@@ -251,7 +264,7 @@ async def test_some_of_the_callers_tests_may_be_skipped(tmp_path: Path) -> None:
     check = (await run(service, workspace, **package))["verification"]
     assert (check["status"], check["accept"]) == ("passed", "passed") and "all_skipped" not in check
     assert check["tests"] == {"passed": 2, "skipped": 1} and check["accept_tests"] == {"passed": 1, "skipped": 1}
-    assert check["skip_reasons"] == ["[1] tests/test_given.py: needs Node 22"]
+    assert check["skip_reasons"] == check["accept_skip_reasons"] == ["[1] tests/test_given.py: needs Node 22"]
 
 
 @needs_sandbox

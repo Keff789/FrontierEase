@@ -30,6 +30,7 @@ from .isolation import (
 from .templates import split_values
 from .verification import (
     BASELINE_SECONDS,
+    NO_TESTS,
     Baseline,
     VerifyRequest,
     absent_files,
@@ -51,11 +52,8 @@ _KNOWN_FAILURES_NOTE = (
 )
 _NOT_COUNTED = ", and the acceptance check does not count them"
 _NOT_RESTORED = "The caller's tests could not be put back in place: something else blocks their path."
-_FAILING = frozenset({"failed", "timed_out"})
 # The check ends well, although all tests may have been skipped.
 _NOT_FAILING = frozenset({"passed", "inconclusive"})
-# What pytest returns when it finds no tests, or only files that are skipped as a whole.
-_NO_TESTS = 5
 # Test files, and whatever else lies in a folder `tests`.
 _TEST_PATH = re.compile(r"(?:^|/)(?:tests(?:/|$)|(?:test_[^/]*|[^/]*_test|conftest)\.py$)")
 
@@ -162,6 +160,7 @@ class Acceptance:
         self._own_show_work: bool | None = None
         # The most tests that any check of this package ran.
         self._ran = 0
+        self._seconds = 0.0  # what the last check took
 
     def _is_test(self, path: str) -> bool:
         return bool(_TEST_PATH.search(path)) or any(covers(_file(name), path) for name in self.own)
@@ -219,15 +218,28 @@ class Acceptance:
         restored = self.given.restore(self.work_dir) if self.given is not None else []
         report = await run_verification(self.request, self.work_dir, self.baseline)
         self._note_lost_tests(report)
-        if restored is None:
-            report.update(status="failed", accept="failed", exit_code=None, output_tail=_NOT_RESTORED)
-        elif self.given is not None:
-            await self._run_given(self.given.request, report)
-            if restored:
-                report["accept_restored"] = restored
+        if self.given is not None:
+            # The check has just run code of the worker, which may have changed them again.
+            again = self.given.restore(self.work_dir)
+            if restored is None or again is None:
+                report.update(status="failed", accept="failed", exit_code=None, output_tail=_NOT_RESTORED)
+            else:
+                await self._run_given(self.given.request, report)
+                if restored or again:
+                    report["accept_restored"] = sorted({*restored, *again})
+        self._seconds = report["duration_ms"] / 1000
         if report["status"] in _NOT_FAILING:
             await self._weigh(report)
         return report
+
+    def _failed(self, status: str | None) -> bool:
+        """Whether tests failed on the files from before the work.
+
+        A run that was cut off counts as well, for a test may hang without the work. Not if the check takes that long
+        with the work, too: then it says nothing.
+        """
+        limit = quick(self.request).command.timeout_seconds
+        return status == "failed" or status == "timed_out" and self._seconds < limit / 2
 
     def _note_lost_tests(self, report: dict[str, Any]) -> None:
         """A check can also be repaired by dropping the tests that fail."""
@@ -246,8 +258,8 @@ class Acceptance:
             report.update({key: result[key] for key in ("status", "exit_code", "output_tail")})
         if _some_left_out(result):
             report["accept_tests"] = result["tests"]
-            reasons = [*report.get("skip_reasons", []), *result.get("skip_reasons", [])]
-            report["skip_reasons"] = list(dict.fromkeys(reasons))
+            if "skip_reasons" in result:
+                report["accept_skip_reasons"] = result["skip_reasons"]
 
     async def _weigh(self, report: dict[str, Any]) -> None:
         """Decide whether a check that passes says anything about the work, and name the tests that do not."""
@@ -255,14 +267,14 @@ class Acceptance:
         skipped = await self._skipped_altogether() if _some_left_out(report) else []
         before, changed = await self._own_on_old_code([name for name in self.own if name not in skipped])
         weak = [name for name, status in before.items() if status in _NOT_FAILING]
-        proven = self._given_before in _FAILING and report["accept"] == "passed"  # by the caller's tests
+        proven = self._failed(self._given_before) and report["accept"] == "passed"  # by the caller's tests
         silent = bool(self.own) and len(weak) + len(skipped) == len(self.own)
         if proven or silent:
             report["status"] = "passed" if proven else "inconclusive"
         # One the worker left alone is only there to keep passing.
         touched = [name for name in (*weak, *skipped) if any(covers(_file(name), path) for path in changed)]
         if any(self._is_checked(name) for name in before):
-            failing = [name for name, status in before.items() if status in _FAILING]
+            failing = [name for name, status in before.items() if self._failed(status)]
             self._own_show_work = not touched and any(self._is_checked(name) for name in failing)
         if proven or not silent:
             weak = [name for name in weak if name in touched]
@@ -275,7 +287,7 @@ class Acceptance:
         """The package's tests of which not a single one runs."""
         skipped = []
         async for name, result in self._each_alone(self.own, self.work_dir):
-            if result["status"] == "inconclusive" or result["exit_code"] == _NO_TESTS:
+            if result["status"] == "inconclusive" or result["exit_code"] == NO_TESTS:
                 skipped.append(name)
         return skipped
 
@@ -289,12 +301,15 @@ class Acceptance:
 
     async def _own_on_old_code(self, names: list[str]) -> tuple[dict[str, str], tuple[str, ...]]:
         """Status of each of these tests on the old code, and the test files the worker changed."""
+        before: dict[str, str] = {}
         if names and self._changes_code and uses_pytest(self.request):
             async with self._old_code() as old:
                 if old is not None:
-                    folder, changed = old
-                    return {name: result["status"] async for name, result in self._each_alone(names, folder)}, changed
-        return {}, ()
+                    async for name, result in self._each_alone(names, old[0]):
+                        # A file without a single test does not fail, although pytest says so.
+                        before[name] = "inconclusive" if result["exit_code"] == NO_TESTS else result["status"]
+                    return before, old[1]
+        return before, ()
 
     async def shows_work(self) -> bool:
         """Whether the check, which passes now, would fail without the work.
@@ -302,13 +317,13 @@ class Acceptance:
         A stopped worker never said that it was finished. If the check passes anyway, half a change looks like a
         whole one.
         """
-        if self._given_before in _FAILING:
+        if self._failed(self._given_before):
             return True
         if self._own_show_work is not None:
             return self._own_show_work
         async with self._old_code() as old:
             if old is not None:
-                return await self._status(quick(self.request), old[0]) in _FAILING
+                return self._failed(await self._status(quick(self.request), old[0]))
         # In a shared workspace the files from before are gone, but some things are known.
         return not self.isolated and (
             bool(self.baseline.failed - self.baseline.excused)
@@ -334,6 +349,7 @@ class Acceptance:
                 changes or (),
                 {path: entry.sha256 for path, entry in self.before.files.items()},
                 allowed=self._is_test,
+                deletion_allowed=self._is_test,
             )
             # Someone else changed one of these tests in the meantime: there is no version from before.
             yield None if changes is None or moved.conflicts else (old.path, moved.applied)

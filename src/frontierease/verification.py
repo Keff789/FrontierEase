@@ -24,6 +24,8 @@ _MAX_VERIFY_ARG_LEN = 256
 BASELINE_SECONDS = 120.0
 MAX_REPORTED_FAILURES = 10
 MAX_SKIP_REASONS = 5
+# What pytest returns if it finds no tests, or only files that are skipped as a whole.
+NO_TESTS = 5
 # pytest-cov also exits with 1 when only the coverage is too low; its message starts like this.
 _COVERAGE_FAILURE = re.compile(r"^(?:FAIL|ERROR:?) .*coverage", re.IGNORECASE | re.MULTILINE)
 # Changes only what pytest prints: why tests were skipped, then the failures, in plain text. The options of the
@@ -232,14 +234,15 @@ def _named_skips(output: str) -> list[str]:
 async def run_verification(request: VerifyRequest, workspace: Path, baseline: Baseline = Baseline()) -> dict[str, Any]:
     """Run the acceptance check. Failures of the baseline are reported separately and, if excused, do not fail it.
 
-    `inconclusive` is a pytest run that ends well without a single test that passed: all others were skipped.
+    `inconclusive` is a pytest run in which nothing went wrong, but not a single test passed: all were skipped.
     """
     started = time.perf_counter()
     exit_code, output, status = await _run_command(request, workspace)
     tests = pytest_output.tally(output) if uses_pytest(request) else {}
     good = "inconclusive" if tests and "passed" not in tests else "passed"
+    ends_well = exit_code == 0 or exit_code == NO_TESTS and "skipped" in tests
     report: dict[str, Any] = {
-        "status": good if exit_code == 0 else status,
+        "status": good if ends_well else status,
         "command": request.command_id,
         "exit_code": exit_code,
         "duration_ms": round((time.perf_counter() - started) * 1000, 3),
