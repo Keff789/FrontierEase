@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fakepi import needs_sandbox, pi_service, run
 
 from frontierease.config import AppConfig
 from frontierease.errors import BackendError
@@ -214,3 +215,27 @@ async def test_relay_adds_the_credential_outside_the_sandbox(tmp_path: Path) -> 
                 writer.close()
     assert b"Bearer real-secret" in seen[0] and b"Bearer relay" not in seen[0]
     assert b"Bearer relay" in seen[1] and b"real-secret" not in seen[1]
+
+
+def _program(path: Path, says: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\necho {says}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+@needs_sandbox
+@pytest.mark.parametrize("write", [True, False])
+async def test_the_shell_uses_the_environment_of_the_project_first(tmp_path: Path, write: bool) -> None:
+    tools = tmp_path / "tools"
+    _program(tools / "bin/python9", "tools")
+    _program(tools / "bin/checker", "tools")
+    look = """
+    import subprocess
+    found = subprocess.run("python9; checker", shell=True, capture_output=True, text=True).stdout.split()
+    reply("found " + " ".join(found))
+    """
+    service, workspace = pi_service(tmp_path, look, pi_tool_paths=[str(tools)])
+    answers = [await run(service, workspace, write=write)]
+    _program(workspace / ".venv/bin/python9", "project")
+    answers.append(await run(service, workspace, write=write))
+    assert [answer["summary"] for answer in answers] == ["found tools tools", "found project tools"]

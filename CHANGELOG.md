@@ -15,6 +15,7 @@ All notable user-visible changes will be documented here. Releases follow Semant
 - Signs of life: while a call runs, clients that ask for progress hear from the server every 20 seconds, so a long wait is not mistaken for a dead server (Claude Code gives up after 30 silent minutes).
 - New profile option `job_wait_limit_seconds`: the longest one call waits, whatever the caller asks for. Below the client's own limit for a tool call, a long wait ends with `wait_timed_out` instead of an error. The tool schema names the configured default instead of always 600.
 - The delegation tools list the workers by `routing` (`standard`, `strong`, `off`, `reserve`) instead of alphabetically. Only a few hints fit into the description, and the workers meant for normal packages could be missing.
+- The shell of a pi worker uses the workspace's own `.venv` first, so `python -m pytest` finds the project's packages. Before, the worker had to search for that environment.
 - An ACP agent that does not start says why: `error.detail.message` holds its own words, masked and at most 400 characters. `fallback_chain` names the reason of every failed attempt.
 - Agents that never started (not signed in, connection failed, profile in use) no longer use up one of the two fallbacks, as already with an exhausted allowance.
 - Fixed: the reason of a failed worker (`error.detail`, promised since 0.5.1) and the session of a reply cut at the output limit were lost, so the caller saw only a code and the automatic continuation never ran.

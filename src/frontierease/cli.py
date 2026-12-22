@@ -698,8 +698,10 @@ async def _run_agent(
             if any(not path.is_dir() or path == Path("/") for path in tool_paths):
                 raise BackendError("backend_unavailable")
             if agent.pi_shell:
-                # The shell sees no credential (the relay adds it outside) and only these extra tools.
-                env["PATH"] = ":".join([str(path / "bin") for path in tool_paths if (path / "bin").is_dir()] + [SAFE_PATH])
+                # The shell sees no credential (the relay adds it outside) and only these extra tools. The project's
+                # own environment comes first: only there `python -m pytest` finds the packages of the project.
+                tools = [workspace / ".venv", *tool_paths]
+                env["PATH"] = ":".join([str(path / "bin") for path in tools if (path / "bin").is_dir()] + [SAFE_PATH])
             wrapper = _bwrap_command(executable, workspace, runtime, write, read_only=(package, *tool_paths))
             if opencode_data_directory is not None:
                 opencode_data_directory = _opencode_state_directory(opencode_data_directory, workspace)
