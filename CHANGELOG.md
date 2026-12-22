@@ -4,6 +4,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
 - New optional template variable `accept` (`feature`, `module`, `change`, `fix`): tests the caller wrote in advance. The worker sees them but cannot bend them: FrontierEase puts the originals back before every check and runs them on their own. `verification.accept` holds the result, `accept_restored` names files the worker had changed, and work that does not pass them is not applied.
 - Tests that need no work are recognised: after a passing check, the tests a package names in `tests` also run on the old code. If all of them pass there as well, the status is `inconclusive` instead of `passed`; `pass_without_changes` names them. The work is still applied, but no longer counts as proven. Needs pytest and a private copy.
 - Pytest checks run once before the worker starts, limited to the tests that exist and are not the package's own (at most 120 s; nothing extra when the check covers only its own tests). The worker is told what already fails. The result names such failures as `known_failures`, apart from `new_failures`. If the package names the tests it has to make pass (template variable `tests`) and works in a private copy, known failures in other tests no longer fail the check.
