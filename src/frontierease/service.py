@@ -1216,6 +1216,8 @@ class Service:
                 except IsolationError as exc:
                     raise BackendError(exc.code) from None
             work_dir = copy.path if copy is not None else workspace
+            # More than the workspace if this worker takes over unfinished work.
+            at_start = await _safe_snapshot(work_dir) if earlier is not None and copy is not None else before_snapshot
             succeeded = False
             handle: str | None = None
             acceptance = (
@@ -1291,8 +1293,8 @@ class Service:
                     if acceptance is None or not write or verification_out is None or code in _NO_VERIFY_AFTER_FAILURE:
                         raise
                     after_failure = await _safe_snapshot(work_dir)
-                    if before_snapshot is not None and after_failure is not None:
-                        if diff_workspace_changes(before_snapshot, after_failure).files == ():
+                    if at_start is not None and after_failure is not None:
+                        if diff_workspace_changes(at_start, after_failure).files == ():
                             raise  # nothing changed, nothing to check
                     ver = await acceptance.run()
                     verification_out.update(ver)

@@ -199,6 +199,27 @@ async def test_every_worker_adds_to_what_is_there(tmp_path: Path, monkeypatch: A
     assert result["routed_agent"] == "coder" and result["summary"] == "first.py second.py"
 
 
+async def test_the_check_runs_again_only_if_the_worker_changed_something(tmp_path: Path, monkeypatch: Any) -> None:
+    service, workspace = _service(tmp_path)
+    agents = service.config.agents
+    for name, routing in (("first", "standard"), ("second", "strong")):
+        agents[name] = agents["coder"].model_copy(update={"routing": routing})
+
+    async def runner(agent: AgentConfig, _prompt: str, work_dir: Path, *_: Any, **__: Any) -> Any:
+        if agent is agents["first"]:
+            (work_dir / "new.py").write_text("7")
+            (work_dir / "tests/test_new.py").write_text(TEST.replace("\\n", "\n"))
+            raise BackendError("task_timeout")
+        raise BackendError("acp_handshake_failed")
+
+    monkeypatch.setattr(cli, "run_agent", runner)
+    result = await run(service, workspace, **{**PACKAGE, "agent": "auto"})
+    assert result["error"]["code"] == "acp_handshake_failed" and result["verification"] == "not_performed"
+    assert result["fallback_chain"][0]["verification"] == "failed"
+    kept = workspace / result["isolation"]["kept"]
+    assert (kept / "new.py").read_text() == "7"  # still there for whoever comes next
+
+
 async def test_packages_do_not_inherit_from_each_other(tmp_path: Path) -> None:
     service, workspace = _service(tmp_path, second="pass")
     await run(service, workspace, **PACKAGE)
