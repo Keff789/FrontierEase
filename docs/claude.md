@@ -95,7 +95,7 @@ agents:
 
 Off by default. In the XL benchmark it found and fixed defects but doubled the wall time and did not catch missing test files, because it reviews only changed files.
 
-The `peer_review` argument on a delegation (or `AgentConfig.peer_review: true` for all write packages) adds a read-only review session after the acceptance check. The result contains a `peer_review` field: `clean`, `fixed`, `fix_failed`, `skipped`, or `review_failed`. `defects` counts the findings the worker was asked to fix, `defects_left_out` those beyond the 15 it can be sent.
+The `peer_review` argument on a delegation (or `AgentConfig.peer_review: true` for all write packages) adds a read-only review session after the acceptance check. The result contains a `peer_review` field: `clean`, `fixed`, `fix_failed`, `skipped`, or `review_failed`. `defects` counts the findings the worker was asked to fix, `defects_left_out` those beyond the 15 it can be sent. `fix_failed` means that the fix turn broke off or that the check does not pass after it; `verification` holds the last result.
 
 ~~~json
 {

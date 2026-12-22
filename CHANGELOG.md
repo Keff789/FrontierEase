@@ -15,6 +15,11 @@ All notable user-visible changes will be documented here. Releases follow Semant
 - Pytest checks run with `PYTEST_ADDOPTS=--color=no -rsfE`. It changes only what pytest prints; options of the command win.
 - The `review` template asks for the words of the spec that each defect violates, and for the number of defects beyond the 15 it names. `peer_review.defects_left_out` counts those the worker did not hear of. Answers of read-only packages (`explore`, `review`) are returned up to 6000 characters instead of 3000; a longer one ends with a whole line and says how much is missing.
 - Fixed: tests of the worker could rewrite the caller's `accept` tests while the check ran, just before those ran themselves. Wrong work could pass that way.
+- Work of a worker whose reply was cut at the output limit (`output_limit`) is checked and delivered under the same conditions as that of other stopped workers.
+- Fixed: the automatic continuation of a cut reply got the full time limit again, and if it failed as well, the usage of the first part was missing from the metrics. The worker is now told that its unfinished thoughts are lost and that it should think in shorter steps.
+- Fixed: work from a private copy was applied although its check had run into the time limit, for example because the code hangs, or could not run at all. It now stays in the kept copy. After a time limit the worker gets its repair turn, and `agent: "auto"` hands the package over, as after a failed check.
+- Fixed: what a check had printed before it ran into its time limit was lost. `verification.output_tail` now shows how far it came, to the caller and to the worker that has to find the place. A check stopped for too much output (2 MiB, for example an endless loop that prints) counts as failed, no longer as a check that could not run.
+- Fixed: with `peer_review`, a fix turn that broke off lost a package that had already passed its check. The check now decides again.
 - Fixed: a stopped worker could count as finished without proof: because of tests that the check did not run (if the caller named others in `verify.args`), because it had deleted the failing test, because of a test file without tests, or because the check takes longer than the two minutes that the comparison with the old code gets.
 
 ## [0.9.0] - 2026-12-22

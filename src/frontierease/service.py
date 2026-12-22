@@ -99,8 +99,9 @@ class OperationArguments(TypedDict, total=False):
 
 AUTO_AGENT = "auto"
 OUTPUT_LIMIT_CONTINUATION = (
-    "Your previous reply stopped at the output limit. Continue the same task from where you stopped: do not repeat "
-    "finished work, and write remaining or long files in several smaller parts with separate edit or write calls."
+    "Your previous reply stopped at the output limit, and its unfinished part is lost, thoughts included. Continue the "
+    "same task from where you stopped: do not repeat finished work, think in shorter steps, and write remaining or long "
+    "files in several smaller parts with separate edit or write calls."
 )
 # Same form as a worker's own report, so callers read it the same way.
 _STOPPED_REPORT = (
@@ -145,10 +146,12 @@ MAX_OUTSIDE_PATHS = 10
 # Unapplied deletions named in an isolation report; the total still tells the caller the real count.
 MAX_UNAPPLIED_DELETIONS = 10
 _DEADLINE_ERRORS = frozenset({"timeout", "timed_out", "backend_timeout"})
-# FrontierEase stopped the worker, which may have been finished: its work counts if the acceptance check passes.
-_STOPPED_EARLY = frozenset({"task_timeout", "inactivity_timeout", "worker_stalled"})
+# A limit stopped the worker, which may have been finished: its work counts if the acceptance check passes.
+_STOPPED_EARLY = frozenset({"task_timeout", "inactivity_timeout", "worker_stalled", "output_limit"})
 # Results of a check that does not speak against the work, although it may say nothing about it.
 _GOOD_ENOUGH = frozenset({"passed", "inconclusive"})
+# Results that do. Code that hangs does not fail, it runs into the time limit of the check.
+_REJECTED = frozenset({"failed", "timed_out"})
 # Failures after which the files are not worth checking: nothing ran.
 _NO_VERIFY_AFTER_FAILURE = frozenset(
     {"queue_timeout", "service_closed", "sandbox_unavailable", "backend_unavailable", "backend_unreachable",
@@ -895,7 +898,8 @@ class Service:
         while True:
             error = result.get("error", {}).get("code") if not result.get("ok") else None
             verification = result.get("verification")
-            failed_check = isinstance(verification, dict) and verification.get("status") == "failed"
+            check: dict[str, Any] = verification if isinstance(verification, dict) else {}
+            failed_check = check.get("status") in _REJECTED
             if (result.get("ok") and not failed_check) or error in _NO_FALLBACK:
                 return result
             if error not in _NEVER_STARTED and escalations >= _MAX_ESCALATIONS:
@@ -923,9 +927,13 @@ class Service:
             # as an escalation.
             if error not in _NEVER_STARTED:
                 escalations += 1
-                outcome = f"failed with {error}" if error else "its acceptance check failed"
-                if failed_check and isinstance(verification, dict) and verification.get("output_tail"):
-                    outcome += " with this output:\n" + str(verification["output_tail"])[-1500:]
+                hangs = check.get("status") == "timed_out"
+                outcome = "its acceptance check " + ("never finished" if hangs else "failed")
+                if error:
+                    outcome = f"failed with {error}"
+                if failed_check and check.get("output_tail"):
+                    outcome += "; the check printed this until it was stopped:\n" if hangs else " with this output:\n"
+                    outcome += str(check["output_tail"])[-1500:]
                 next_args = cast(
                     OperationArguments,
                     {**args, "prompt": _FALLBACK_PREFIX.format(outcome=outcome) + args.get("prompt", "")},
@@ -1279,17 +1287,28 @@ class Service:
                 return worker_result
 
             async def _turn(text: str, session: str | None, limit: float) -> cli.AgentResult:
+                """One turn of the worker, continued once if a reply was cut at the output limit.
+
+                The session keeps the work done so far, so the worker writes the rest in smaller parts. The limit is
+                for both, and the usage of the first part counts whatever becomes of the second.
+                """
+                began = time.perf_counter()
                 try:
                     return await _invoke_worker(text, session, limit=limit)
                 except BackendError as exc:
-                    # One automatic continuation when a reply was cut at the output limit; the session keeps the
-                    # work done so far, so the worker writes the rest in smaller parts.
-                    if exc.code != "output_limit" or exc.session_id is None or not supports_session_continuation(agent):
+                    left = limit - (time.perf_counter() - began)
+                    resumable = exc.session_id is not None and supports_session_continuation(agent)
+                    if exc.code != "output_limit" or not resumable or left <= 0:
                         raise
-                    cut_metrics = _known_metrics(exc.metrics)
-                    continuation_prompt = _with_report_contract(OUTPUT_LIMIT_CONTINUATION, enabled=contract_enabled)
-                    continued = await _invoke_worker(continuation_prompt, exc.session_id, limit=limit)
-                    return replace(continued, metrics=_merge_agent_metrics(cut_metrics, continued.metrics))
+                    cut = exc
+                used = _known_metrics(cut.metrics)
+                again = _with_report_contract(OUTPUT_LIMIT_CONTINUATION, enabled=contract_enabled)
+                began = time.perf_counter()
+                try:
+                    rest = await _invoke_worker(again, cut.session_id, limit=left)
+                except (TimeoutError, BackendError) as exc:
+                    raise _failed_turn(exc, time.perf_counter() - began, used) from None
+                return replace(rest, metrics=_merge_agent_metrics(used, rest.metrics))
 
             async def _check() -> None:
                 """Run the acceptance check. The caller sees the last report and the time of all of them."""
@@ -1360,7 +1379,7 @@ class Service:
                 if verify_req is not None and acceptance is not None:
                     await _check()
                     if (
-                        checked["status"] == "failed"
+                        checked["status"] in _REJECTED
                         and write
                         and verify_req.repair_attempts
                         and handle is not None  # the worker can continue its session
@@ -1372,7 +1391,7 @@ class Service:
                         handle = None
                         if verification_metrics is not None:
                             verification_metrics["repair_attempts"] = 1
-                        repair_prompt = build_repair_prompt(verify_req.command_id, checked["output_tail"])
+                        repair_prompt = build_repair_prompt(verify_req, checked)
                         if acceptance.note:
                             repair_prompt += "\n" + acceptance.note
                         repair_prompt = _with_report_contract(repair_prompt, enabled=contract_enabled)
@@ -1385,7 +1404,7 @@ class Service:
                             if finished is not None:
                                 succeeded = True
                                 return finished, None
-                            if failure.code == "service_closed" or checked["status"] != "failed":
+                            if failure.code == "service_closed" or checked["status"] not in _REJECTED:
                                 raise failure from None
                             # Only the extra turn went wrong: the first one stands, with its failed check.
                             checked["repair_error"] = _failure_code(failure)
@@ -1443,14 +1462,26 @@ class Service:
                                 fix_prompt = _with_report_contract(
                                     "\n".join(defects) + "\n\n" + _PEER_REVIEW_FIX, enabled=contract_enabled
                                 )
-                                fix = await _invoke_worker(fix_prompt, result.session_id, write)
-                                result = replace(
-                                    result, metrics=_merge_agent_metrics(result.metrics, fix.metrics)
-                                )
-                                peer["status"] = "fixed"
-                                peer["defects"] = len(defects)
+                                peer.update(status="fixed", defects=len(defects))
                                 if left_out:
                                     peer["defects_left_out"] = left_out  # the worker did not hear of them
+                                fix_started = time.perf_counter()
+                                try:
+                                    fix = await _invoke_worker(fix_prompt, result.session_id, write)
+                                except (TimeoutError, BackendError) as exc:
+                                    failure = _failed_turn(exc, time.perf_counter() - fix_started, result.metrics)
+                                    if failure.code == "service_closed":
+                                        raise failure from None
+                                    # The package was finished before this turn; the check says whether it still is.
+                                    peer["status"] = "fix_failed"
+                                    result = replace(result, metrics=_known_metrics(failure.metrics))
+                                    if handle is not None:
+                                        self._sessions.pop(handle, None)
+                                        handle = None
+                                else:
+                                    result = replace(
+                                        result, metrics=_merge_agent_metrics(result.metrics, fix.metrics)
+                                    )
                                 if acceptance is not None:
                                     # The fix turn may have broken the accepted work: check it again, like the
                                     # repair path does, and let a failed re-check mark the fix as failed.
@@ -1461,7 +1492,9 @@ class Service:
                                 peer.update(status="clean", defects=0)
                     if peer_review_out is not None:
                         peer_review_out.update(peer)
-                succeeded = checked.get("status") != "failed" and checked.get("accept", "passed") in _GOOD_ENOUGH
+                succeeded = verify_req is None or (
+                    checked["status"] in _GOOD_ENOUGH and checked.get("accept", "passed") in _GOOD_ENOUGH
+                )
                 return result, handle
             except (TimeoutError, BackendError) as exc:
                 if isinstance(exc, BackendError) and exc.code not in _DEADLINE_ERRORS:

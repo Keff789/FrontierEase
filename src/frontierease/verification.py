@@ -11,9 +11,10 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import cli, pytest_output
+from .cli_diagnostics import CLIStreamCapture
 from .config import AgentConfig, AppConfig, VerificationCommand
 from .errors import BackendError
 
@@ -128,11 +129,18 @@ def tail_output(text: str, max_bytes: int, max_lines: int = MAX_OUTPUT_TAIL_LINE
     return encoded[-max_bytes:].decode("utf-8", errors="ignore")
 
 
-def build_repair_prompt(command_id: str, output_tail: str) -> str:
+def build_repair_prompt(request: VerifyRequest, report: Mapping[str, Any]) -> str:
     """Build the fixed, deterministic repair prompt for a failed acceptance check."""
+    printed = report["output_tail"]
+    if report["status"] == "timed_out":
+        outcome = f"was stopped after {request.command.timeout_seconds:g} seconds"
+        details = "Something hangs, waits for input or takes far too long. Set a time limit if you run it yourself."
+        details += f"\nOutput until then:\n{printed}" if printed else ""
+    else:
+        outcome, details = "failed", f"Output:\n{printed}"
     return (
-        f"Verification '{command_id}' failed, so your work is not accepted yet.\n"
-        f"Output:\n{output_tail}\n"
+        f"Verification '{request.command_id}' {outcome}, so your work is not accepted yet.\n"
+        f"{details}\n"
         "Fix the cause. If a test you wrote is wrong or cannot pass in this environment, rewrite it so that it still "
         "checks the behaviour; do not weaken, skip or delete tests to get a pass. Reply with the short report."
     )
@@ -238,7 +246,7 @@ async def run_verification(request: VerifyRequest, workspace: Path, baseline: Ba
     """
     started = time.perf_counter()
     exit_code, output, status = await _run_command(request, workspace)
-    tests = pytest_output.tally(output) if uses_pytest(request) else {}
+    tests = pytest_output.tally(output) if exit_code is not None and uses_pytest(request) else {}
     good = "inconclusive" if tests and "passed" not in tests else "passed"
     ends_well = exit_code == 0 or exit_code == NO_TESTS and "skipped" in tests
     report: dict[str, Any] = {
@@ -268,12 +276,34 @@ async def run_verification(request: VerifyRequest, workspace: Path, baseline: Ba
     return report
 
 
+class _Printed(CLIStreamCapture):
+    """Keeps what a check prints, because the place where it got stuck shows only there."""
+
+    def __init__(self) -> None:
+        super().__init__("check", "running")
+        self._parts = {"stdout": bytearray(), "stderr": bytearray()}
+
+    def feed(self, stream: Literal["stdout", "stderr"], chunk: bytes) -> None:
+        self._parts[stream] += chunk
+
+    def text(self) -> str:
+        return _joined(*(bytes(part).decode("utf-8", errors="replace") for part in self._parts.values()))
+
+
+def _joined(stdout: str, stderr: str) -> str:
+    return "\n".join(part for part in (stdout.rstrip("\n"), stderr.rstrip("\n")) if part)
+
+
 async def _run_command(request: VerifyRequest, workspace: Path) -> tuple[int | None, str, str]:
-    """Execute one validated verification command inside the workspace without a shell: exit code, output, status."""
+    """Execute one validated verification command inside the workspace without a shell: exit code, output, status.
+
+    A command that was stopped has no exit code, but the output it had until then.
+    """
     command = request.command
     full_argv = [*command.argv, *request.args]
     env = _verification_env(request)
     use_bwrap = sys.platform == "linux" and shutil.which("bwrap", path=cli.SAFE_PATH) is not None
+    printed = _Printed()
 
     try:
         if use_bwrap:
@@ -286,6 +316,7 @@ async def _run_command(request: VerifyRequest, workspace: Path) -> tuple[int | N
                     cwd=workspace,
                     env=env,
                     timeout=command.timeout_seconds,
+                    capture=printed,
                 )
         else:
             exit_code, stdout, stderr = await cli._run_process(
@@ -293,8 +324,10 @@ async def _run_command(request: VerifyRequest, workspace: Path) -> tuple[int | N
                 cwd=workspace,
                 env=env,
                 timeout=command.timeout_seconds,
+                capture=printed,
             )
     except BackendError as exc:
-        return None, "", "timed_out" if exc.code == "timeout" else "error"
-    output = "\n".join(part for part in (stdout.rstrip("\n"), stderr.rstrip("\n")) if part)
-    return exit_code, output, "passed" if exit_code == 0 else "failed"
+        if exc.code == "cli_output_limit":  # for example a loop that never ends and prints something every time
+            return None, f"{printed.text()}\nStopped: more than {cli.MAX_OUTPUT_BYTES} bytes of output.", "failed"
+        return None, printed.text(), "timed_out" if exc.code == "timeout" else "error"
+    return exit_code, _joined(stdout, stderr), "passed" if exit_code == 0 else "failed"

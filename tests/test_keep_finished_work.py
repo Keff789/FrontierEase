@@ -311,6 +311,7 @@ async def test_a_check_that_fails_for_more_than_old_failures_is_not_excused(
     [
         ("time.sleep(60)", {"timeout": 3}, "task_timeout"),
         (STALL, {"pi_stall_test_runs": 3}, "worker_stalled"),
+        ('reply("my report would be", stop="length")', {}, "output_limit"),
     ],
 )
 async def test_finished_work_of_a_stopped_worker_is_delivered(

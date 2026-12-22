@@ -22,7 +22,7 @@ from frontierease.service import OperationArguments, Service
 from frontierease.telemetry import TelemetryStore
 from frontierease.usage.autoeval import sync_telemetry
 from frontierease.usage.evalstore import EvaluationStore
-from frontierease.verification import tail_output, validate_verification
+from frontierease.verification import run_verification, tail_output, validate_verification
 
 
 def _python_bin() -> str:
@@ -169,6 +169,22 @@ async def test_verification_failed_excludes_output_from_telemetry(
     sync_telemetry(service.telemetry, eval_store)
     dispositions = eval_store.dispositions(task_id=res["task_id"])
     assert dispositions[0].artifact_correct is False
+
+
+@pytest.mark.parametrize(
+    ("script", "seconds", "status", "tail"),
+    [
+        ("import time; print('at step 3', flush=True); time.sleep(60)", 5, "timed_out", "at step 3"),
+        ("while True: print('again')", 60, "failed", "again\nStopped: more than 2097152 bytes of output."),
+    ],
+)
+async def test_a_stopped_check_shows_how_far_it_came(
+    tmp_path: Path, script: str, seconds: int, status: str, tail: str
+) -> None:
+    command = {"argv": [_python_bin(), "-c", script], "timeout_seconds": seconds}
+    service, workspace = _make_service(tmp_path, verification_commands={"check": command})
+    report = await run_verification(validate_verification({"command": "check"}, service.config, workspace), workspace)
+    assert report["status"] == status and report["exit_code"] is None and report["output_tail"].endswith(tail)
 
 
 async def test_verification_timeout_kills_child_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

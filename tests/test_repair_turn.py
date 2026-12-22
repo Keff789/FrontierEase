@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 import pytest
 
 from fakepi import needs_sandbox, pi_service, run
-from frontierease import cli
+from frontierease import cli, verification
 from frontierease.errors import BackendError
 from frontierease.isolation import ISOLATION_DIR
 from frontierease.service import Service
@@ -128,6 +129,73 @@ async def test_only_the_last_check_is_reported(tmp_path: Path) -> None:
     verify = {"command": "check", "args": ["tests/test_new.py", "tests/test_old.py"]}
     check = (await run(service, workspace, **{**PACKAGE, "verify": verify}))["verification"]
     assert check["status"] == "passed" and check["known_failures"] == [OLD] and "new_failures" not in check
+
+
+def _hanging(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *turns: str) -> tuple[Service, Path]:
+    """The test waits for the right answer, so with a wrong one the check runs into its time limit."""
+    waits = "print('1 passed in 0.01s', flush=True)\\n    while open('new.py').read() != '42': pass"
+    waits = WORKER.replace("assert open('new.py').read() == '42'", waits)
+    monkeypatch.setattr(sys.modules[__name__], "WORKER", waits)
+    service, workspace = _service(tmp_path, *turns)
+    commands = service.config.verification_commands
+    commands["check"] = commands["check"].model_copy(update={"timeout_seconds": 3})
+    return service, workspace
+
+
+async def test_a_check_that_hangs_is_repaired_like_a_failed_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service, workspace = _hanging(tmp_path, monkeypatch)
+    result = await run(service, workspace, **PACKAGE, verbose=True)
+    assert result["verification"]["status"] == "passed" and result["metrics"]["repair_attempts"] == 1
+    heard = result["response"]["result"]
+    assert heard.startswith("Verification 'check' was stopped after 3 seconds") and "hangs" in heard
+    assert "Output until then:\n1 passed in 0.01s\n" in heard
+
+
+async def test_the_first_result_stands_if_the_repair_of_a_hanging_check_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, workspace = _hanging(tmp_path, monkeypatch, STILL_WRONG)
+    _repair_ends_with(monkeypatch, "acp_usage_limited")
+    result = await run(service, workspace, **PACKAGE)
+    assert result["ok"] is True and result["summary"] == "first report"
+    assert result["verification"]["status"] == "timed_out"
+    assert result["verification"]["repair_error"] == "acp_usage_limited"
+    assert "tests" not in result["verification"]  # nobody knows what the rest would have done
+
+
+@pytest.mark.parametrize("repairs", [0, 1])
+async def test_work_that_hangs_is_not_applied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repairs: int) -> None:
+    service, workspace = _hanging(tmp_path, monkeypatch, STILL_WRONG)
+    result = await run(service, workspace, **{**PACKAGE, "verify": {"command": "check", "repair_attempts": repairs}})
+    assert result["verification"]["status"] == "timed_out" and result["metrics"]["repair_attempts"] == repairs
+    assert not (workspace / "new.py").exists()
+    assert (workspace / result["isolation"]["kept"] / "new.py").read_text() == ("8" if repairs else "7")
+
+
+async def test_whoever_takes_over_learns_that_the_check_never_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, workspace = _hanging(tmp_path, monkeypatch, STILL_WRONG)
+    _second_worker(service)
+    result = await run(service, workspace, **PACKAGE, agent="auto", verbose=True)
+    assert result["verification"]["status"] == "passed" and result["routed_agent"] == "other"
+    heard = result["response"]["result"]
+    assert "its acceptance check never finished; the check printed this until it was stopped:\n1 passed" in heard
+
+
+async def test_work_is_kept_apart_if_the_check_cannot_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """That is not the fault of the worker, so nobody tries again. But nobody has checked the work either."""
+
+    async def broken(*_: Any) -> tuple[None, str, str]:
+        return None, "", "error"
+
+    service, workspace = _service(tmp_path)
+    _second_worker(service)
+    monkeypatch.setattr(verification, "_run_command", broken)
+    result = await run(service, workspace, **PACKAGE, agent="auto")
+    assert result["verification"]["status"] == "error" and result["metrics"]["repair_attempts"] == 0
+    assert result["routed_agent"] == "coder" and not (workspace / "new.py").exists()
+    assert (workspace / result["isolation"]["kept"] / "new.py").read_text() == "7"
 
 
 async def test_nothing_to_repair_in_a_read_only_package(tmp_path: Path) -> None:
