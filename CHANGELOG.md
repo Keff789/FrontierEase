@@ -4,6 +4,12 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+- After a failed acceptance check the worker that did the work now gets one turn to fix it, before `agent: "auto"` or a `fallback_agent` hands the package to somebody else and before it returns to the caller. It keeps its session, so it does not have to read everything again. `verify.repair_attempts` is `1` by default; `0` restores the old behaviour. It needs a worker that can continue its session, and a write package.
+- Both turns share the time limit of the worker. Before, a repair on request got the full limit again.
+- A repair turn that breaks off (time limit, stall, used-up allowance) no longer hides the result of the first turn: the package returns with its failed check, `verification.repair_error` names the reason, and the usage of both turns counts. If the files pass by then, the work is delivered like that of any stopped worker.
+- `repair_attempts: 1` is no longer refused (`invalid_verification`) for a worker that cannot continue its session. With `agent: "auto"`, one such worker in the pool was enough to refuse the package.
+- The repair turn is told that its own tests may be the problem: a test that is wrong or cannot pass in the sandbox should be rewritten, not weakened. Before, it was only told not to touch the check.
+
 ## [0.9.0] - 2026-12-22
 
 - New optional template variable `accept` (`feature`, `module`, `change`, `fix`): tests the caller wrote in advance. The worker sees them but cannot bend them: FrontierEase puts the originals back before every check and runs them on their own. `verification.accept` holds the result, `accept_restored` names files the worker had changed, and work that does not pass them is not applied.

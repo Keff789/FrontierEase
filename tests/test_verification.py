@@ -22,7 +22,7 @@ from frontierease.service import OperationArguments, Service
 from frontierease.telemetry import TelemetryStore
 from frontierease.usage.autoeval import sync_telemetry
 from frontierease.usage.evalstore import EvaluationStore
-from frontierease.verification import tail_output
+from frontierease.verification import tail_output, validate_verification
 
 
 def _python_bin() -> str:
@@ -255,7 +255,8 @@ async def test_invalid_verification_rejects_without_running_worker(
         {"command": "withargs", "args": ["foo;rm"]},
         {"command": "withargs", "args": ["$(id)"]},
         {"command": "withargs", "args": ["-v"]},
-        {"command": "noargs", "repair_attempts": 1},
+        {"command": "noargs", "repair_attempts": 2},
+        {"command": "noargs", "repair_attempts": True},
         {"command": "scoped"},
     ]
     for bad in bad_verifies:
@@ -334,7 +335,7 @@ async def test_verification_repair_attempt_with_continuation(tmp_path: Path, mon
     assert res["metrics"]["output_tokens"] == 17
     assert len(prompts_seen) == 2
     assert prompts_seen[1][1] == "s1"
-    assert "Verification 'check' failed." in prompts_seen[1][0]
+    assert "Verification 'check' failed, so your work is not accepted yet." in prompts_seen[1][0]
 
     eval_store = EvaluationStore(tmp_path / "usage.sqlite3")
     sync_telemetry(service.telemetry, eval_store)
@@ -345,14 +346,28 @@ async def test_verification_repair_attempt_with_continuation(tmp_path: Path, mon
     assert dispositions[0].first_pass is False
 
 
+@pytest.mark.parametrize("agents", [{"agent": "gone"}, {"agent": "off"}, {"agent": "auto"}, {"fallback_agent": "off"}])
+def test_a_package_nobody_can_take_is_refused_before_it_waits(tmp_path: Path, agents: dict[str, str]) -> None:
+    service, workspace = _make_service(tmp_path, verification_commands={"check": {"argv": [_python_bin(), "-c", "pass"]}})
+    coder = service.config.agents["coder"]
+    service.config.agents["off"] = coder.model_copy(update={"enabled": False})
+    package = {"agent": "coder", "workspace": str(workspace), "write": True, "verify": {"command": "check"}}
+    service.precheck_verification(package)
+    with pytest.raises(BackendError, match="agent_unavailable"):  # "auto": no worker of this profile is in the pool
+        service.precheck_verification({**package, **agents})
+
+
 def test_mcp_schema_supports_verify(tmp_path: Path) -> None:
-    service, _ = _make_service(tmp_path)
+    service, _ = _make_service(tmp_path, verification_commands={"check": {"argv": [_python_bin(), "-c", "pass"]}})
     make_server(service)
     for tool_name in ("delegate", "delegate_async", "delegate_blocking"):
         tool = next(t for t in _make_tools(["worker"], ["pytest"]) if t.name == tool_name)
         assert "verify" in tool.inputSchema["properties"]
         verify_schema = tool.inputSchema["properties"]["verify"]
-        assert verify_schema["properties"]["repair_attempts"]["enum"] == [0, 1]
+        repair = verify_schema["properties"]["repair_attempts"]
+        assert repair["enum"] == [0, 1]
+        # The schema has to tell callers what really happens without the argument.
+        assert repair["default"] == validate_verification({"command": "check"}, service.config, tmp_path).repair_attempts
 
 
 def test_verify_lists_configured_commands_and_is_absent_without_any() -> None:

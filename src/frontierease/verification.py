@@ -47,16 +47,11 @@ class Baseline:
 
 
 def supports_session_continuation(agent: AgentConfig) -> bool:
-    """Return whether the configured agent can continue a session for repair."""
+    """Return whether the configured agent can continue a session."""
     return agent.native_continuation or (agent.backend == "acp" and agent.acp_session_continuation)
 
 
-def validate_verification(
-    raw: Any,
-    config: AppConfig,
-    workspace: Path,
-    agent: AgentConfig,
-) -> VerifyRequest:
+def validate_verification(raw: Any, config: AppConfig, workspace: Path) -> VerifyRequest:
     """Validate caller-supplied verify arguments before starting any worker."""
     if not isinstance(raw, Mapping):
         raise BackendError("invalid_verification")
@@ -103,10 +98,8 @@ def validate_verification(
             raise BackendError("invalid_verification")
         validated_args.append(item)
 
-    repair_attempts = raw.get("repair_attempts", 0)
+    repair_attempts = raw.get("repair_attempts", 1)
     if isinstance(repair_attempts, bool) or repair_attempts not in (0, 1):
-        raise BackendError("invalid_verification")
-    if repair_attempts == 1 and not supports_session_continuation(agent):
         raise BackendError("invalid_verification")
 
     return VerifyRequest(
@@ -132,9 +125,10 @@ def tail_output(text: str, max_bytes: int, max_lines: int = MAX_OUTPUT_TAIL_LINE
 def build_repair_prompt(command_id: str, output_tail: str) -> str:
     """Build the fixed, deterministic repair prompt for a failed acceptance check."""
     return (
-        f"Verification '{command_id}' failed.\n"
+        f"Verification '{command_id}' failed, so your work is not accepted yet.\n"
         f"Output:\n{output_tail}\n"
-        "Fix the cause without modifying the verification check. Reply with the short report."
+        "Fix the cause. If a test you wrote is wrong or cannot pass in this environment, rewrite it so that it still "
+        "checks the behaviour; do not weaken, skip or delete tests to get a pass. Reply with the short report."
     )
 
 

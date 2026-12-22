@@ -538,9 +538,11 @@ async def test_a_fallback_worker_gets_no_credit_for_the_first_one(tmp_path: Path
 async def test_a_continued_session_is_judged_by_the_callers_tests_too(tmp_path: Path) -> None:
     body = 'if "--session" in sys.argv:\n    ' + _code(42) + "    " + ALIBI + "    reply()\nelse:\n    reply()\n"
     service, workspace = _service(tmp_path, body, pi_session_continuation=True)
-    first = await run(service, workspace, **_package(**ACCEPT))
+    package = _package(**ACCEPT)
+    package["verify"]["repair_attempts"] = 0
+    first = await run(service, workspace, **package)
     assert first["verification"]["status"] == "failed"
-    second = await run(service, workspace, **_package(**ACCEPT), session_handle=first["session_handle"])
+    second = await run(service, workspace, **package, session_handle=first["session_handle"])
     assert second["verification"]["status"] == "passed" and second["verification"]["accept"] == "passed"
 
 

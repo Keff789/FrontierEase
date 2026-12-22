@@ -339,7 +339,7 @@ async def test_no_review_after_a_failed_check(tmp_path: Path, monkeypatch: pytes
 
     calls = _install(monkeypatch, script)
     _install_verification(monkeypatch, ["failed"])
-    res = await _run(service, workspace, peer_review=True, verify={"command": "check"})
+    res = await _run(service, workspace, peer_review=True, verify={"command": "check", "repair_attempts": 0})
     assert res["verification"]["status"] == "failed"
     assert "peer_review" not in res
     assert len(calls) == 1

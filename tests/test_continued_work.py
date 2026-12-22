@@ -38,7 +38,7 @@ FIX = 'Path("new.py").write_text("42")'
 PACKAGE: dict[str, Any] = {
     "template": "feature",
     "vars": {"spec": "SPEC.md", "tests": "tests/test_new.py"},
-    "verify": {"command": "check"},
+    "verify": {"command": "check", "repair_attempts": 0},  # here the caller goes on itself
 }
 
 

@@ -52,7 +52,12 @@ VERIFY_SCHEMA = {
             "items": {"type": "string", "minLength": 1, "maxLength": 256},
             "maxItems": 32,
         },
-        "repair_attempts": {"type": "integer", "enum": [0, 1], "default": 0},
+        "repair_attempts": {
+            "type": "integer",
+            "enum": [0, 1],
+            "default": 1,
+            "description": "1: after a failed check the same worker gets one turn to fix it.",
+        },
     },
     "required": ["command"],
     "additionalProperties": False,
