@@ -41,6 +41,7 @@ JOB_ID = {"type": "string", "pattern": "^[0-9a-f]{12}$"}
 WAIT_TIMEOUT = {"type": "number", "minimum": 0, "maximum": 86400, "default": 600}
 VERIFY_SCHEMA = {
     "type": "object",
+    "description": "Tests that fail before the start do not count, unless vars.tests names them.",
     "properties": {
         "command": IDENTIFIER,
         "args": {

@@ -22,7 +22,7 @@ _MAX_VERIFY_ARGS = 32
 _MAX_VERIFY_ARG_LEN = 256
 # The check before the work is a help, not a gate: it may not hold up the worker for long.
 BASELINE_SECONDS = 120.0
-MAX_NEW_FAILURES = 10
+MAX_REPORTED_FAILURES = 10
 # pytest-cov also exits with 1 when only the coverage is too low; its message starts like this.
 _COVERAGE_FAILURE = re.compile(r"^(?:FAIL|ERROR:?) .*coverage", re.IGNORECASE | re.MULTILINE)
 
@@ -204,7 +204,7 @@ async def failing_before(request: VerifyRequest, workspace: Path) -> frozenset[s
 
 
 async def run_verification(request: VerifyRequest, workspace: Path, baseline: Baseline = Baseline()) -> dict[str, Any]:
-    """Run the acceptance check. Failures of the baseline are counted separately and, if excused, do not fail it."""
+    """Run the acceptance check. Failures of the baseline are reported separately and, if excused, do not fail it."""
     started = time.perf_counter()
     exit_code, output, status = await _run_command(request, workspace)
     report: dict[str, Any] = {
@@ -217,11 +217,13 @@ async def run_verification(request: VerifyRequest, workspace: Path, baseline: Ba
     # Exit code 1 means that all tests ran and some failed; anything else may hide tests that never ran.
     failed = pytest_output.failed_tests(output) if baseline.failed and exit_code == 1 else None
     if failed:
-        report["known_failures"] = len(failed & baseline.failed)
-        new = failed - baseline.failed
-        if new:
-            report["new_failures"] = [name[:200] for name in sorted(new)[:MAX_NEW_FAILURES]]
-        elif failed <= baseline.excused and not _COVERAGE_FAILURE.search(output):
+        # By name: only the caller can tell an old failure from a test it wrote for this very package.
+        for field, names in (("known_failures", failed & baseline.failed), ("new_failures", failed - baseline.failed)):
+            if names:
+                report[field] = [name[:200] for name in sorted(names)[:MAX_REPORTED_FAILURES]]
+            if len(names) > MAX_REPORTED_FAILURES:
+                report[field + "_total"] = len(names)
+        if failed <= baseline.excused and not _COVERAGE_FAILURE.search(output):
             report["status"] = "passed"
             report["output_tail"] = tail_output(output, request.command.max_output_bytes, max_lines=1)
     return report

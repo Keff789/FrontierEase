@@ -12,6 +12,7 @@ import pytest
 
 from fakepi import needs_sandbox, pi_service, run
 
+from frontierease import mcp_server
 from frontierease import service as service_module
 from frontierease.config import VerificationCommand
 from frontierease.isolation import IsolationError
@@ -52,7 +53,7 @@ async def test_a_failure_from_before_does_not_fail_the_package(tmp_path: Path, q
     result = await run(service, workspace, **{**FEATURE, "verify": verify})
     assert result["ok"] and result["isolation"] == {"applied": 2}
     check = result["verification"]
-    assert check["status"] == "passed" and check["known_failures"] == 1 and "new_failures" not in check
+    assert check["status"] == "passed" and check["known_failures"] == [OLD] and "new_failures" not in check
     assert check["exit_code"] == 1
     assert check["output_tail"] == (f"FAILED {OLD} - OSError: no network" if quiet else "1 failed, 2 passed in 0.01s")
     assert (workspace / "new.py").exists()
@@ -68,7 +69,7 @@ async def test_a_new_failure_still_fails_and_is_named(tmp_path: Path) -> None:
     service, workspace = pi_service(tmp_path, broken)
     _old_failure(workspace)
     result = await run(service, workspace, **FEATURE)
-    assert result["verification"]["status"] == "failed" and result["verification"]["known_failures"] == 1
+    assert result["verification"]["status"] == "failed" and result["verification"]["known_failures"] == [OLD]
     assert result["verification"]["new_failures"] == ["tests/test_old.py::test_fine"]
     assert not (workspace / "new.py").exists()
 
@@ -83,6 +84,31 @@ async def test_a_test_the_package_has_to_make_pass_is_never_excused(tmp_path: Pa
     assert "known_failures" not in result["verification"]  # its own tests only: no run before the start
 
 
+@pytest.mark.parametrize("named", [True, False])
+async def test_a_test_written_before_the_work_counts_if_the_package_names_it(tmp_path: Path, named: bool) -> None:
+    """Such a test fails before the start like an old failure. Only the caller knows better, so it must see the name."""
+    service, workspace = pi_service(tmp_path, WRITE_FEATURE.replace("42", "7") + "reply()")
+    given = "from pathlib import Path\ndef test_given():\n    assert '42' in Path('new.py').read_text()\n"
+    (workspace / "tests/test_given.py").write_text(given)
+    tests = "tests/test_new.py" + (",tests/test_given.py" if named else "")
+    package = {**FEATURE, "vars": {**FEATURE["vars"], "tests": tests}, "verify": {
+        "command": "check", "args": ["tests/test_new.py", "tests/test_given.py"]}}  # fmt: skip
+    check = (await run(service, workspace, **package))["verification"]
+    if named:
+        assert check["status"] == "failed" and "known_failures" not in check
+    else:
+        assert check["status"] == "passed" and check["known_failures"] == ["tests/test_given.py::test_given"]
+    assert "vars.tests" in mcp_server.VERIFY_SCHEMA["description"]
+
+
+async def test_only_some_of_many_old_failures_are_named(tmp_path: Path) -> None:
+    service, workspace = pi_service(tmp_path, WRITE_FEATURE + "reply()")
+    (workspace / "tests/test_old.py").write_text("".join(f"def test_{n:02}():\n    assert 0\n" for n in range(12)))
+    check = (await run(service, workspace, **FEATURE))["verification"]
+    assert check["status"] == "passed" and check["known_failures_total"] == 12
+    assert check["known_failures"] == [f"tests/test_old.py::test_{n:02}" for n in range(10)]
+
+
 async def test_own_tests_are_not_excused_when_the_check_runs_a_whole_folder(tmp_path: Path) -> None:
     service, workspace = pi_service(tmp_path, 'Path("new.py").write_text("")\nreply()')
     _old_failure(workspace)
@@ -90,7 +116,8 @@ async def test_own_tests_are_not_excused_when_the_check_runs_a_whole_folder(tmp_
     package = {**FEATURE, "vars": {**FEATURE["vars"], "tests": "tests/test_own.py"}, "verify": {
         "command": "check", "args": ["tests"]}}  # fmt: skip
     check = (await run(service, workspace, **package))["verification"]
-    assert check["status"] == "failed" and check["known_failures"] == 2 and "new_failures" not in check
+    assert check["status"] == "failed" and "new_failures" not in check
+    assert check["known_failures"] == [OLD, "tests/test_own.py::test_own"]
 
 
 async def test_repeating_old_failures_does_not_stop_the_worker(tmp_path: Path) -> None:
@@ -113,7 +140,7 @@ async def test_unclear_packages_report_old_failures_but_do_not_excuse_them(tmp_p
     service, workspace = pi_service(tmp_path, 'Path("new.py").write_text("")\nreply(prompt[-200:])')
     _old_failure(workspace)
     result = await run(service, workspace, **package, verify={"command": "check", "args": ["tests/test_old.py"]})
-    assert result["verification"]["status"] == "failed" and result["verification"]["known_failures"] == 1
+    assert result["verification"]["status"] == "failed" and result["verification"]["known_failures"] == [OLD]
     assert "new_failures" not in result["verification"]
     assert not (workspace / "new.py").exists()
     assert f"before you started: {OLD}. Do not work on them unless the task is about them." in result["summary"]
@@ -124,7 +151,7 @@ async def test_a_shared_workspace_gives_no_excuse(tmp_path: Path) -> None:
     service, workspace = pi_service(tmp_path, WRITE_FEATURE + "reply()", pi_shell=False)
     _old_failure(workspace)
     check = (await run(service, workspace, **FEATURE))["verification"]
-    assert check["status"] == "failed" and check["known_failures"] == 1 and "new_failures" not in check
+    assert check["status"] == "failed" and check["known_failures"] == [OLD] and "new_failures" not in check
 
 
 async def test_the_repair_turn_is_told_what_failed_before(tmp_path: Path) -> None:
