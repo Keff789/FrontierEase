@@ -100,6 +100,36 @@ def _target_path(workspace: Path, path: str) -> Path | None:
     return target
 
 
+def read_original(workspace: Path, path: str) -> tuple[bytes, int] | None:
+    """Content and mode of a regular file inside the workspace; None for anything else, links included."""
+    target = _target_path(workspace, path)
+    try:
+        if target is not None and target.is_file():
+            return target.read_bytes(), stat.S_IMODE(target.stat().st_mode)
+    except OSError:
+        pass
+    return None
+
+
+def restore_original(workspace: Path, path: str, original: tuple[bytes, int]) -> bool | None:
+    """Put a file back in place of whatever is there; whether that was needed, None if a link leads elsewhere."""
+    if read_original(workspace, path) == original:
+        return False
+    parts = _safe_parts(path)
+    folder = workspace.joinpath(*parts[:-1]) if parts else workspace
+    if not parts or folder.resolve(strict=False) != folder:
+        return None
+    target = folder / parts[-1]
+    if target.is_dir() and not target.is_symlink():
+        shutil.rmtree(target)
+    else:
+        target.unlink(missing_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(original[0])
+    os.chmod(target, original[1])
+    return True
+
+
 def _copy_tree(src: Path, dst: Path, counters: list[int], max_files: int, max_bytes: int) -> None:
     with os.scandir(src) as entries:
         for entry in entries:

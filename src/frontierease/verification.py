@@ -165,6 +165,26 @@ def names_tests(value: str) -> bool:
     return "/" in value or "::" in value or value.endswith(".py")
 
 
+def uses_pytest(request: VerifyRequest) -> bool:
+    """Whether the check is a pytest run, whose files and failures have a known form."""
+    return any("pytest" in part for part in request.command.argv)
+
+
+def quick(request: VerifyRequest) -> VerifyRequest:
+    """The same check with little time, for runs that only add information."""
+    seconds = min(request.command.timeout_seconds, BASELINE_SECONDS)
+    return replace(request, command=request.command.model_copy(update={"timeout_seconds": seconds}))
+
+
+def alone(request: VerifyRequest, tests: tuple[str, ...]) -> VerifyRequest | None:
+    """The command of the check for these tests only; None if it does not take them as arguments."""
+    pattern = re.compile(request.command.arg_pattern)
+    usable = request.command.allow_args and 0 < len(tests) <= _MAX_VERIFY_ARGS and all(
+        len(name) <= _MAX_VERIFY_ARG_LEN and not name.startswith("-") and pattern.fullmatch(name) for name in tests
+    )
+    return replace(request, args=tests) if usable else None
+
+
 def absent_files(request: VerifyRequest, workspace: Path) -> list[str]:
     """Files the check names that do not exist (yet): as long as they are missing it cannot pass."""
     named = [item.split("::", 1)[0] for item in request.args if names_tests(item)]
@@ -177,7 +197,7 @@ def baseline_request(request: VerifyRequest, workspace: Path, targets: tuple[str
     Only pytest names its failures in a known form. `targets` are the tests the package has to make pass: they may
     fail or not even exist before, so they are left out.
     """
-    if not any("pytest" in part for part in request.command.argv):
+    if not uses_pytest(request):
         return None
     absent = absent_files(request, workspace)
     args: list[str] = []
@@ -192,9 +212,7 @@ def baseline_request(request: VerifyRequest, workspace: Path, targets: tuple[str
             remaining = True
     if left_out and not remaining:
         return None
-    seconds = min(request.command.timeout_seconds, BASELINE_SECONDS)
-    command = request.command.model_copy(update={"timeout_seconds": seconds})
-    return replace(request, command=command, args=tuple(args))
+    return replace(quick(request), args=tuple(args))
 
 
 async def failing_before(request: VerifyRequest, workspace: Path) -> frozenset[str]:

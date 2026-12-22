@@ -106,7 +106,7 @@ def pi_service(tmp_path: Path, body: str, *, timeout: float = 30, **agent: Any) 
         },
         "verification_commands": {
             "check": {
-                "argv": [python, str(checker), "-q"],
+                "argv": [python, "-B", str(checker), "-q"],  # no bytecode: these files change within a second
                 "allow_args": True,
                 "allowed_flags": ["-q"],
                 "read_only_paths": [str(checker.parent)],

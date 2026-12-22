@@ -22,6 +22,7 @@ from typing import Any, Required, TypedDict, cast
 from pydantic import ValidationError
 
 from . import api, cli
+from .acceptance import Acceptance, GivenTests, given_tests, one_package
 from .adapters import AGENT_ROUTES
 from .agent_observations import AgentObservations
 from .capabilities import (
@@ -51,17 +52,10 @@ from .feedback import (
 from .scheduler import SharedScheduler
 from .telemetry import TaskMetrics, TaskMetricsValues, TelemetryStore
 from .isolation import ISOLATION_DIR, IsolatedCopy, IsolationError, apply_changes, create_copy, remove_copy
-from .templates import apply_template, render_template, resolve_templates, split_values
+from .templates import ACCEPT, apply_template, render_template, resolve_templates, split_values
 from .verification import (
-    Baseline,
     VerifyRequest,
-    absent_files,
-    baseline_request,
     build_repair_prompt,
-    covers,
-    failing_before,
-    names_tests,
-    run_verification,
     supports_session_continuation,
     validate_verification,
 )
@@ -109,12 +103,6 @@ _FALLBACK_PREFIX = (
     "A previous worker attempted this task in this workspace and {outcome}. Files may already be partly written. "
     "Inspect the current state first, then complete and fix the task.\n\n"
 )
-# Told to the worker before it starts, so it does not look for the cause of failures that were there all along.
-_KNOWN_FAILURES_NOTE = (
-    "These tests already failed before you started{role}: {names}. Do not work on them unless the task is about them."
-)
-_NOT_COUNTED = ", and the acceptance check does not count them"
-MAX_NOTED_FAILURES = 20
 # Refusals before a worker ran say nothing about the worker; another worker would be refused the same way.
 _MAX_ESCALATIONS = 2
 _QUOTA_ERRORS = frozenset({"acp_usage_limited"})
@@ -148,9 +136,6 @@ _NO_VERIFY_AFTER_FAILURE = frozenset(
     {"queue_timeout", "service_closed", "sandbox_unavailable", "backend_unavailable", "backend_unreachable",
      "acp_usage_limited", "prompt_too_large"}
 )
-# What failed before the first worker of a routed package; a fallback worker must not be excused for the mess the
-# first one left behind.
-_package_baseline: ContextVar[list[frozenset[str]] | None] = ContextVar("package_baseline", default=None)
 
 
 def resolve_declared_paths(raw: Any, workspace: Path, write: bool) -> tuple[Path, ...] | None:
@@ -266,15 +251,6 @@ def _known_metrics(metrics: TaskMetrics | None) -> TaskMetricsValues:
     """The measured fields of a failed run, in the form a result carries them."""
     values = {name: value for name, value in asdict(metrics).items() if value is not None} if metrics else {}
     return cast(TaskMetricsValues, values)
-
-
-def _known_failures_note(baseline: Baseline) -> str:
-    """Tell the worker what already fails. Once some failures are excused, the others are the package's own tests."""
-    names = sorted(baseline.excused or baseline.failed)
-    listed = ", ".join(name[:200] for name in names[:MAX_NOTED_FAILURES])
-    if len(names) > MAX_NOTED_FAILURES:
-        listed += f" and {len(names) - MAX_NOTED_FAILURES} more"
-    return _KNOWN_FAILURES_NOTE.format(role=_NOT_COUNTED if baseline.excused else "", names=listed)
 
 
 def _missing_files(workspace: Path, work_dir: Path, paths: tuple[Path, ...] | None, before: Any) -> list[str]:
@@ -544,7 +520,10 @@ class Service:
 
     def precheck_verification(self, args: dict[str, Any]) -> None:
         """Reject an invalid verify request at submission, before a job is queued or a worker starts."""
+        workspace = cli.validate_workspace(str(args.get("workspace")), tuple(Path(p) for p in self.config.workspaces))
+        request: VerifyRequest | None = None
         if args.get("verify") is None:
+            self._given_tests(args, request, workspace)
             return
         keys = [str(args.get("agent"))]
         if keys[0] == AUTO_AGENT:
@@ -556,12 +535,26 @@ class Service:
             )
         if isinstance(args.get("fallback_agent"), str):
             keys.append(args["fallback_agent"])
-        workspace = cli.validate_workspace(str(args.get("workspace")), tuple(Path(p) for p in self.config.workspaces))
         for key in keys or [""]:
             agent = self.config.agents.get(key)
             if agent is None or not agent.enabled:
                 raise BackendError("agent_unavailable")
-            validate_verification(args["verify"], self.config, workspace, agent)
+            request = validate_verification(args["verify"], self.config, workspace, agent)
+        self._given_tests(args, request, workspace)
+
+    def _package_tests(self, args: Mapping[str, Any], variable: str) -> str | None:
+        """Value of a template variable that names tests; None if this package has none."""
+        template = self.templates.get(str(args.get("template")))
+        value = (args.get("vars") or {}).get(variable) if template and variable in template.variables else None
+        return value if isinstance(value, str) else None
+
+    def _given_tests(
+        self, args: Mapping[str, Any], request: VerifyRequest | None, workspace: Path
+    ) -> GivenTests | None:
+        """The tests the caller wrote for this package, read before a worker can change them."""
+        names = self._package_tests(args, ACCEPT)
+        return given_tests(names, request, workspace) if names is not None else None
+
 
     def apply_template(self, args: dict[str, Any]) -> dict[str, Any]:
         """Validate a templated delegation at submission and fill in what its template implies."""
@@ -816,11 +809,8 @@ class Service:
             await self._release_route(key)
 
     async def _execute_routed(self, arguments: OperationArguments) -> dict[str, Any]:
-        token = _package_baseline.set([])
-        try:
+        with one_package():
             return await self._route(arguments)
-        finally:
-            _package_baseline.reset(token)
 
     async def _route(self, arguments: OperationArguments) -> dict[str, Any]:
         args = cast(OperationArguments, {k: v for k, v in arguments.items() if k not in {"difficulty", "fallback_agent"}})
@@ -1146,6 +1136,8 @@ class Service:
         # A call's peer_review overrides the agent profile; the profile turns it on for every write package.
         peer_review_enabled = bool(args["peer_review"]) if "peer_review" in args else agent.peer_review
         async with self._admit(limits, workspace, write, provider=model.provider, paths=paths):
+            # Not before the queue: the caller may still work on its tests while the package waits.
+            given = self._given_tests(args, verify_req, workspace)
             native = agent.native_continuation
             scope = self._session_scope(args, agent, model, endpoint)
             continuation = self._claim_session(args, agent, model, scope=scope)
@@ -1180,12 +1172,19 @@ class Service:
                     raise BackendError(exc.code) from None
             work_dir = copy.path if copy is not None else workspace
             succeeded = False
-            baseline = Baseline()
-            absent = absent_files(verify_req, workspace) if verify_req is not None else []
-
-            async def _check() -> dict[str, Any]:
-                assert verify_req is not None
-                return await run_verification(verify_req, work_dir, *([baseline] if baseline.failed else []))
+            acceptance = (
+                Acceptance(
+                    verify_req,
+                    workspace,
+                    work_dir,
+                    before_snapshot,
+                    own=tuple(split_values(self._package_tests(args, "tests") or "")),
+                    given=given,
+                    paths=paths,
+                )
+                if verify_req is not None
+                else None
+            )
 
             async def _invoke_worker(
                 worker_prompt: str, resume_id: str | None, worker_write: bool = write
@@ -1195,8 +1194,8 @@ class Service:
                     options["opencode_data_directory"] = data_directory
                 if resume_id is not None or data_directory is not None:
                     options["resume_session_id"] = resume_id
-                if agent.backend == "pi" and baseline.excused:
-                    options["known_failures"] = baseline.excused
+                if agent.backend == "pi" and acceptance is not None and acceptance.baseline.excused:
+                    options["known_failures"] = acceptance.baseline.excused
                 run = cli.run_agent(
                     agent, worker_prompt, work_dir, worker_write, model, timeout, endpoint=endpoint, **options
                 )
@@ -1213,9 +1212,9 @@ class Service:
                 return worker_result
 
             try:
-                if verify_req is not None and write and args.get("session_handle") is None:
-                    baseline = await self._baseline(args, verify_req, work_dir, isolated=copy is not None)
-                    noted = prompt + "\n\n" + _known_failures_note(baseline) if baseline.failed else prompt
+                if acceptance is not None and write:
+                    await acceptance.prepare(continued=args.get("session_handle") is not None)
+                    noted = f"{prompt}\n\n{acceptance.note}" if acceptance.note else prompt
                     if len(noted.encode("utf-8")) <= cli.MAX_PROMPT_BYTES:
                         prompt = noted
                     started = time.perf_counter()
@@ -1241,13 +1240,13 @@ class Service:
                     code = exc.code if isinstance(exc, BackendError) else "task_timeout"
                     if code in _DEADLINE_ERRORS:
                         code = "task_timeout"
-                    if verify_req is None or not write or verification_out is None or code in _NO_VERIFY_AFTER_FAILURE:
+                    if acceptance is None or not write or verification_out is None or code in _NO_VERIFY_AFTER_FAILURE:
                         raise
                     after_failure = await _safe_snapshot(work_dir)
                     if before_snapshot is not None and after_failure is not None:
                         if diff_workspace_changes(before_snapshot, after_failure).files == ():
                             raise  # nothing changed, nothing to check
-                    ver = await _check()
+                    ver = await acceptance.run()
                     verification_out.update(ver)
                     if code not in _STOPPED_EARLY or ver["status"] != "passed":
                         raise
@@ -1255,11 +1254,8 @@ class Service:
                     if missing:
                         verification_out["missing_files"] = missing
                         raise
-                    # It never said that it was finished. A check that passes without the work as well would let half a
-                    # change through.
-                    proven = bool(baseline.failed - baseline.excused) or any((work_dir / name).exists() for name in absent)
-                    if not proven and (copy is None or await self._passes_without(verify_req, baseline, workspace)):
-                        verification_out["inconclusive"] = True
+                    if not await acceptance.shows_work():
+                        verification_out["status"] = "inconclusive"
                         raise
                     # The worker did not get to report, but its work meets the caller's criterion: deliver it and say so.
                     if code == "task_timeout":
@@ -1280,16 +1276,16 @@ class Service:
                 handle = self._remember_session(
                     result.session_id, args, agent, model, data_directory=data_directory, scope=scope
                 )
-                if verify_req is not None:
-                    ver = await _check()
+                if verify_req is not None and acceptance is not None:
+                    ver = await acceptance.run()
                     total_verification_ms = float(ver["duration_ms"])
                     repair_attempts_used = 0
                     if ver["status"] == "failed" and verify_req.repair_attempts == 1 and result.session_id is not None:
                         if handle is not None:
                             self._sessions.pop(handle, None)
                         failure = build_repair_prompt(verify_req.command_id, ver["output_tail"])
-                        if baseline.failed:
-                            failure += "\n" + _known_failures_note(baseline)
+                        if acceptance.note:
+                            failure += "\n" + acceptance.note
                         repair_prompt = _with_report_contract(failure, enabled=contract_enabled)
                         if len(repair_prompt.encode("utf-8")) > cli.MAX_PROMPT_BYTES:
                             raise BackendError("prompt_too_large")
@@ -1302,7 +1298,7 @@ class Service:
                             result.session_id, args, agent, model, data_directory=data_directory, scope=scope
                         )
                         repair_attempts_used = 1
-                        ver = await _check()
+                        ver = await acceptance.run()
                         total_verification_ms += float(ver["duration_ms"])
                     if verification_out is not None:
                         verification_out.update(ver)
@@ -1310,7 +1306,7 @@ class Service:
                         verification_metrics["verification_ms"] = round(total_verification_ms, 3)
                         verification_metrics["repair_attempts"] = repair_attempts_used
                 if peer_review_enabled and (
-                    verify_req is None or (verification_out or {}).get("status") == "passed"
+                    verify_req is None or (verification_out or {}).get("status") in {"passed", "inconclusive"}
                 ):
                     # A fresh read-only session of the same agent reviews the changes against the spec once
                     # before the package returns; only counts reach the caller, never the review transcript.
@@ -1360,22 +1356,23 @@ class Service:
                                 )
                                 peer["status"] = "fixed"
                                 peer["defects"] = len(defects)
-                                if verify_req is not None:
+                                if acceptance is not None:
                                     # The fix turn may have broken the accepted work: check it again, like the
                                     # repair path does, and let a failed re-check mark the fix as failed.
-                                    ver = await _check()
+                                    ver = await acceptance.run()
                                     total_verification_ms += float(ver["duration_ms"])
                                     if verification_out is not None:
                                         verification_out.update(ver)
                                     if verification_metrics is not None:
                                         verification_metrics["verification_ms"] = round(total_verification_ms, 3)
-                                    if ver["status"] != "passed":
+                                    if ver["status"] not in {"passed", "inconclusive"}:
                                         peer["status"] = "fix_failed"
                             else:
                                 peer.update(status="clean", defects=0)
                     if peer_review_out is not None:
                         peer_review_out.update(peer)
-                succeeded = verification_out is None or verification_out.get("status") != "failed"
+                check = verification_out or {}
+                succeeded = check.get("status") != "failed" and check.get("accept", "passed") == "passed"
                 return result, handle
             except (TimeoutError, BackendError) as exc:
                 if isinstance(exc, BackendError) and exc.code not in _DEADLINE_ERRORS:
@@ -1390,6 +1387,8 @@ class Service:
                     ),
                 ) from None
             finally:
+                if given is not None:
+                    given.restore(work_dir)  # also after a run without a check: the workspace may be shared
                 if before_snapshot is not None and changes_out is not None:
                     after_snapshot = await _safe_snapshot(work_dir)
                     if after_snapshot is not None:
@@ -1419,44 +1418,6 @@ class Service:
                     self._native_inflight.discard(data_directory)
                     if not any(item.data_directory == data_directory for item in self._sessions.values()):
                         self._discard_native_state(data_directory)
-
-    async def _baseline(
-        self, args: OperationArguments, request: VerifyRequest, work_dir: Path, *, isolated: bool
-    ) -> Baseline:
-        """Run the acceptance check once before the worker starts and note what fails already.
-
-        A failure is excused only if the package says which tests it has to make pass and this is none of them.
-        Without that, the failing test may be the very thing to fix. In a shared workspace it may also be left over
-        from an earlier attempt, so there it is reported but not excused.
-        """
-        template = self.templates.get(args["template"]) if args.get("template") is not None else None
-        named = (args.get("vars") or {}).get("tests") if template is not None and "tests" in template.variables else None
-        targets = tuple(split_values(named)) if isinstance(named, str) else ()
-        earlier = _package_baseline.get()
-        if earlier:
-            failed = earlier[0]
-        else:
-            limited = baseline_request(request, work_dir, targets)
-            failed = await failing_before(limited, work_dir) if limited is not None else frozenset()
-            if earlier is not None:
-                earlier.append(failed)
-        if not isolated or not targets or not all(names_tests(target) for target in targets):
-            return Baseline(failed)
-        return Baseline(
-            failed, frozenset(test for test in failed if not any(covers(target, test) for target in targets))
-        )
-
-    async def _passes_without(self, request: VerifyRequest, baseline: Baseline, workspace: Path) -> bool:
-        """Whether the check also passes on the workspace without the worker's changes, or this cannot be told."""
-        try:
-            original = await asyncio.to_thread(create_copy, workspace, uuid.uuid4().hex)
-        except IsolationError:
-            return True
-        try:
-            check = await run_verification(request, original.path, baseline)
-        finally:
-            await asyncio.to_thread(remove_copy, original)
-        return check["status"] not in {"failed", "timed_out"}
 
     async def _finish_copy(
         self,

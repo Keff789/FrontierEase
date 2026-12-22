@@ -36,7 +36,7 @@ from .feedback import (
 )
 
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "timed_out", "cancelled"})
-_VERIFICATION_STATUSES = frozenset({"passed", "failed", "timed_out", "error"})
+_VERIFICATION_STATUSES = frozenset({"passed", "failed", "timed_out", "error", "inconclusive"})
 _METADATA_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+\-]*")
 _ERROR_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 _COUNTER_FIELDS = frozenset(
@@ -197,7 +197,7 @@ class TaskMetrics:
                 continue
             if field.name == "verification_status":
                 if not isinstance(value, str) or value not in _VERIFICATION_STATUSES:
-                    raise ValueError("verification_status must be passed, failed, timed_out, error, or None")
+                    raise ValueError("verification_status must be passed, failed, timed_out, error, inconclusive, or None")
                 continue
             if field.name == "verification_command":
                 if not isinstance(value, str) or not 1 <= len(value) <= 256 or not _METADATA_PATTERN.fullmatch(value):

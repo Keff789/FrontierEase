@@ -12,13 +12,14 @@ import pytest
 
 from fakepi import needs_sandbox, pi_service, run
 
-from frontierease import mcp_server
+from frontierease import acceptance, mcp_server
 from frontierease import service as service_module
 from frontierease.config import VerificationCommand
-from frontierease.isolation import IsolationError
+from frontierease.isolation import IsolationError, create_copy
 from frontierease.pi_backend import PiStreamFilter
 from frontierease.pytest_output import failed_tests, summary
-from frontierease.verification import Baseline, VerifyRequest, baseline_request, covers
+from frontierease.verification import VerifyRequest, baseline_request, covers
+from frontierease.workspace_changes import snapshot
 
 pytestmark = needs_sandbox
 
@@ -157,7 +158,7 @@ async def test_a_shared_workspace_gives_no_excuse(tmp_path: Path) -> None:
 async def test_the_repair_turn_is_told_what_failed_before(tmp_path: Path) -> None:
     body = """
     if "--session" in sys.argv:
-        Path("tests/test_new.py").write_text("def test_answer():\\n    pass\\n")
+        Path("tests/test_new.py").write_text("def test_answer():\\n    assert open('new.py').read()\\n")
         Path("new.py").write_text(repr(prompt)); reply()
     else:
         Path("new.py").write_text("")
@@ -172,7 +173,7 @@ async def test_the_repair_turn_is_told_what_failed_before(tmp_path: Path) -> Non
 
 
 def test_a_long_list_of_old_failures_is_shortened() -> None:
-    note = service_module._known_failures_note(Baseline(frozenset(f"t.py::a{number:02}" for number in range(25))))
+    note = acceptance.known_failures_note([f"t.py::a{number:02}" for number in range(25)], excused=False)
     assert "t.py::a19 and 5 more." in note and "t.py::a20" not in note
 
 
@@ -203,7 +204,7 @@ async def test_a_continued_session_gets_no_excuse(tmp_path: Path, monkeypatch: A
         runs.append(args)
         return frozenset()
 
-    monkeypatch.setattr("frontierease.service.failing_before", before)
+    monkeypatch.setattr(acceptance, "failing_before", before)
     service, workspace = pi_service(tmp_path, WRITE_FEATURE + "reply()", pi_session_continuation=True)
     _old_failure(workspace)
     first = await run(service, workspace, **FEATURE)
@@ -386,21 +387,21 @@ async def test_a_stopped_worker_is_finished_only_if_the_check_needs_its_work(
     names = [f"tests/{name}" for name in tests]
     result = await run(service, workspace, **package, verify={"command": "check", "args": names})
     check = result["verification"]
-    assert result["ok"] == delivered and check["status"] == "passed"
+    assert result["ok"] == delivered and check["status"] == ("passed" if delivered else "inconclusive")
     assert check.get("worker_stopped") == (code if delivered else None)
-    assert check.get("inconclusive") == (None if delivered else True)
     assert (workspace / "new.py").exists() == (delivered or not isolated)
     left = list(workspace.glob(".frontierease-jobs/*/")) if not delivered and isolated else []
     assert [path.name for path in left] == ([Path(result["isolation"]["kept"]).name] if left else [])
 
 
 @pytest.mark.parametrize(
-    ("status", "passes"), [("passed", True), ("failed", False), ("timed_out", False), ("error", True), (None, True)]
+    ("status", "shows"), [("passed", False), ("failed", True), ("timed_out", True), ("error", False), (None, False)]
 )
 async def test_only_a_clear_failure_without_the_work_counts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str | None, passes: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str | None, shows: bool
 ) -> None:
     service, workspace = pi_service(tmp_path, "")
+    before, copy = snapshot(workspace), create_copy(workspace, "job")
 
     async def check(*_: Any) -> dict[str, Any]:
         return {"status": status}
@@ -408,12 +409,12 @@ async def test_only_a_clear_failure_without_the_work_counts(
     def no_copy(*_: Any) -> None:
         raise IsolationError("isolation_too_large")
 
-    monkeypatch.setattr(service_module, "run_verification", check)
+    monkeypatch.setattr(acceptance, "run_verification", check)
     if status is None:
-        monkeypatch.setattr(service_module, "create_copy", no_copy)
+        monkeypatch.setattr(acceptance, "create_copy", no_copy)
     request = VerifyRequest("check", service.config.verification_commands["check"], (), 0)
-    assert await service._passes_without(request, Baseline(), workspace) is passes
-    assert not (workspace / ".frontierease-jobs").exists()
+    assert await acceptance.Acceptance(request, workspace, copy.path, before).shows_work() is shows
+    assert list(workspace.glob(".frontierease-jobs/*/")) == [copy.path]
 
 
 async def test_a_new_test_file_shows_the_work_in_a_shared_workspace(tmp_path: Path) -> None:
