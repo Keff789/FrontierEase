@@ -83,6 +83,15 @@ async def test_the_tests_of_the_caller_decide(tmp_path: Path, template: str) -> 
     assert (workspace / "calc.py").read_text() == OLD_CODE
 
 
+async def test_they_do_not_make_up_for_a_failing_check(tmp_path: Path) -> None:
+    broken = _test("def test_own():\n    assert calc.answer() == 7\n")
+    service, workspace = _service(tmp_path, _code(42) + broken + "reply()")
+    check = (await run(service, workspace, **_package(**ACCEPT)))["verification"]
+    assert check["status"] == "failed" and check["accept"] == "passed" and check["exit_code"] == 1
+    assert "tests/test_own.py::test_own" in check["output_tail"]
+    assert (workspace / "calc.py").read_text() == OLD_CODE
+
+
 @pytest.mark.parametrize(
     "tamper",
     [
@@ -109,6 +118,22 @@ async def test_the_worker_cannot_bend_them(tmp_path: Path, tamper: str, isolated
     assert result["verification"]["status"] == "passed" and result["verification"]["accept_restored"]
     assert (workspace / "tests/test_given.py").read_text() == GIVEN
     assert not (workspace / "tests/test_given.py").is_symlink()
+
+
+async def test_putting_them_back_replaces_a_link_and_a_missing_folder(tmp_path: Path) -> None:
+    """FrontierEase writes outside the sandbox, where a link of the worker may lead to any file of the user."""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private")
+    own = 'Path("checks").mkdir(); Path("checks/test_own.py").write_text("import calc\\ndef test_own():\\n    assert calc.answer() == 42\\n")\n'
+    package = _package(tests="checks/test_own.py", files="calc.py checks tests", **ACCEPT)
+    for name, tamper in {
+        "link": f'Path("tests/test_given.py").unlink(); Path("tests/test_given.py").symlink_to({str(outside)!r})\n',
+        "folder": 'import shutil; shutil.rmtree("tests")\n',
+    }.items():
+        service, workspace = _service(tmp_path / name, _code(42) + own + tamper + "reply()")
+        check = (await run(service, workspace, **package))["verification"]
+        assert check["status"] == "passed" and check["accept_restored"] == ["tests/test_given.py"], name
+        assert outside.read_text() == "private" and (workspace / "calc.py").read_text() != OLD_CODE
 
 
 @pytest.mark.parametrize(
@@ -168,12 +193,14 @@ async def test_old_failures_stay_excused_when_the_caller_wrote_all_tests(tmp_pat
 
 
 async def test_tests_that_never_end_are_not_passed(tmp_path: Path) -> None:
-    service, workspace = _service(tmp_path, 'Path("calc.py").write_text("while True: pass")\n' + ALIBI + "reply()")
+    """The check itself passes; only the caller's tests load the code that hangs."""
+    own = 'Path("tests/test_own.py").write_text("def test_own():\\n    pass\\n")\n'
+    service, workspace = _service(tmp_path, 'Path("calc.py").write_text("while True: pass")\n' + own + "reply()")
     commands = service.config.verification_commands
     commands["check"] = commands["check"].model_copy(update={"timeout_seconds": 2})
     (workspace / "tests/test_given.py").write_text("def test_answer():\n    " + GIVEN.replace("\n", "\n    ").strip())
-    check = (await run(service, workspace, **_package(tests="tests/test_own.py::test_x", **ACCEPT)))["verification"]
-    assert check["accept"] == "timed_out" and check["status"] != "passed"
+    check = (await run(service, workspace, **_package(**ACCEPT)))["verification"]
+    assert check["accept"] == "timed_out" and check["status"] == "timed_out"
     assert (workspace / "calc.py").read_text() == OLD_CODE
 
 
@@ -233,6 +260,7 @@ async def test_a_repair_turn_learns_which_of_them_failed(tmp_path: Path) -> None
         ({"vars": {"accept": "../ws/tests/test_given.py"}}, "invalid_template"),
         ({"vars": {"accept": "tests/link.py"}}, "invalid_template"),
         ({"vars": {"accept": "-x"}}, "invalid_template"),
+        ({"vars": {"accept": "tests/test_$x.py"}}, "invalid_template"),
         ({"verify": None}, "invalid_verification"),
         ({"verify": {"command": "fixed"}}, "invalid_verification"),
     ],
@@ -242,6 +270,7 @@ async def test_unusable_ones_are_refused_before_a_worker_starts(
 ) -> None:
     service, workspace = _service(tmp_path, 'Path("started").touch()\nreply()')
     (workspace / "tests/link.py").symlink_to("test_given.py")
+    (workspace / "tests/test_$x.py").write_text(GIVEN)  # exists, but the command does not take such a name
     commands = service.config.verification_commands
     commands["fixed"] = commands["check"].model_copy(update={"allow_args": False})
     package = _package("change", **ACCEPT)
@@ -298,6 +327,54 @@ async def test_the_tests_may_be_named_by_their_folder(tmp_path: Path) -> None:
         (workspace / "tests/test_given.py").unlink()
         check = (await run(service, workspace, **_package(tests="tests", files="calc.py tests")))["verification"]
         assert check["status"] == status
+
+
+async def test_tests_with_unusual_names_are_weighed_too(tmp_path: Path) -> None:
+    for value, status in (("0", "inconclusive"), ("calc.answer()", "passed")):
+        own = f"import calc\ndef test_own():\n    assert {value} in (0, 42) and {value} == {value if value == '0' else 42}\n"
+        write = f'Path("checks").mkdir(); Path("checks/own.py").write_text({own!r})\n'
+        service, workspace = _service(tmp_path / status, _code(42) + write + "reply()")
+        package = _package(tests="checks/own.py", files="calc.py,checks/own.py")
+        assert (await run(service, workspace, **package))["verification"]["status"] == status
+
+
+async def test_only_pytest_is_weighed(tmp_path: Path) -> None:
+    """A linter also passes on the old code; that says nothing about the work."""
+    service, workspace = _service(tmp_path, RIGHT + "reply()")
+    commands = service.config.verification_commands
+    linter = tmp_path / "pytest-venv" / "lint"
+    linter.parent.mkdir()
+    linter.write_text("import sys\n[compile(open(name).read(), name, 'exec') for name in sys.argv[1:] if name != '-q']\n")
+    commands["check"] = commands["check"].model_copy(
+        update={"argv": [commands["check"].argv[0], str(linter)], "read_only_paths": [linter.parent]}
+    )
+    check = (await run(service, workspace, **_package()))["verification"]
+    assert check["status"] == "passed" and "pass_without_changes" not in check
+
+
+async def test_tests_that_someone_else_changed_meanwhile_are_not_weighed(tmp_path: Path, monkeypatch: Any) -> None:
+    """The version from before the work is gone, so nothing can be said about it."""
+    service, workspace = _service(tmp_path, RIGHT + "reply()")
+    (workspace / "tests/test_own.py").write_text("import calc\n")
+    real = cli.run_agent
+
+    async def runner(*args: Any, **options: Any) -> Any:
+        result = await real(*args, **options)
+        (workspace / "tests/test_own.py").write_text("def test_other():\n    pass\n")
+        return result
+
+    monkeypatch.setattr(cli, "run_agent", runner)
+    check = (await run(service, workspace, **_package()))["verification"]
+    assert check["status"] == "passed" and "pass_without_changes" not in check
+
+
+async def test_a_peer_review_follows_all_the_more(tmp_path: Path) -> None:
+    """Tests that prove nothing are no reason to skip the review, and no failure of the fix after it."""
+    body = 'if "Review files" in prompt:\n    reply("calc.py:2 wrong answer"); raise SystemExit\n'
+    service, workspace = _service(tmp_path, body + _code(7) + ALIBI + "reply()", pi_session_continuation=True)
+    result = await run(service, workspace, **_package(), peer_review=True)
+    assert result["verification"]["status"] == "inconclusive"
+    assert result["peer_review"] == {"status": "fixed", "defects": 1}
 
 
 async def test_one_test_that_needs_the_work_is_enough(tmp_path: Path) -> None:
@@ -412,6 +489,22 @@ async def test_an_alibi_does_not_deliver_a_stopped_worker(
     assert ((workspace / "calc.py").read_text() != OLD_CODE) == delivered
     if not delivered:
         assert result["verification"]["status"] == ("failed" if values else "inconclusive")
+
+
+@pytest.mark.parametrize(
+    ("package", "body"),
+    [(_package("tests"), ALIBI), (_package(tests="tests/test_given.py", files="calc.py", **ACCEPT), _code(42))],
+)
+async def test_an_old_failure_does_not_show_the_work_of_a_stopped_worker(
+    tmp_path: Path, package: dict[str, Any], body: str
+) -> None:
+    """Without the work the check says the same: only the test that failed all along."""
+    service, workspace = _service(tmp_path, body + STALL, pi_stall_test_runs=3)
+    (workspace / "tests/test_given.py").write_text("def test_given():\n    pass\n")
+    (workspace / "tests/test_old.py").write_text("def test_network():\n    raise OSError\n")
+    result = await run(service, workspace, **{**package, "verify": {"command": "check", "args": ["tests"]}})
+    assert result["error"]["code"] == "worker_stalled" and result["verification"]["status"] == "inconclusive"
+    assert result["verification"]["known_failures"] == ["tests/test_old.py::test_network"]
 
 
 async def test_a_rewritten_test_does_not_deliver_a_stopped_worker(tmp_path: Path) -> None:

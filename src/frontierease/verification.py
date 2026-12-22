@@ -167,7 +167,8 @@ def names_tests(value: str) -> bool:
 
 def uses_pytest(request: VerifyRequest) -> bool:
     """Whether the check is a pytest run, whose files and failures have a known form."""
-    return any("pytest" in part for part in request.command.argv)
+    # Of a path only the last part counts: a linter from an environment called `pytest-venv` is not pytest.
+    return any("pytest" in (part if " " in part else part.rsplit("/", 1)[-1]) for part in request.command.argv)
 
 
 def quick(request: VerifyRequest) -> VerifyRequest:
