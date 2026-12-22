@@ -175,7 +175,7 @@ class Acceptance:
         excused = frozenset(test for test in failed if self._excuses and not self._is_target(test))
         self.baseline = Baseline(failed, excused)
         if not first and self.given is not None:
-            self._given_before = await self._status(quick(self.given.request), self.work_dir)
+            self._given_before = await self._before_work(quick(self.given.request), continued)
         if first == []:
             first.append((failed, self._given_before))
 
@@ -188,6 +188,14 @@ class Acceptance:
     async def _status(self, request: VerifyRequest, folder: Path) -> str:
         status: str = (await run_verification(request, folder, self.baseline))["status"]
         return status
+
+    async def _before_work(self, request: VerifyRequest, continued: bool) -> str:
+        """Status on the files from before the package; a continued session already has its earlier work in the copy."""
+        if continued:
+            async with self._old_code() as old:
+                if old is not None:
+                    return await self._status(request, old[0])
+        return await self._status(request, self.work_dir)
 
     async def run(self) -> dict[str, Any]:
         """Run the check. `inconclusive` means that it passes, but would do so without the work as well."""

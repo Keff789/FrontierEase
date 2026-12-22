@@ -116,12 +116,14 @@ def pi_service(tmp_path: Path, body: str, *, timeout: float = 30, **agent: Any) 
     return Service(AppConfig.model_validate(config), TelemetryStore(tmp_path / "telemetry.sqlite3")), workspace
 
 
-async def run(service: Service, workspace: Path, **arguments: Any) -> dict[str, Any]:
-    """Delegate one write package and return what the caller sees."""
+async def run(service: Service, workspace: Path, *, verbose: bool = False, **arguments: Any) -> dict[str, Any]:
+    """Delegate one write package and return what the caller sees; `verbose` adds the whole response."""
     jobs = JobManager.for_service(service)
     if "template" not in arguments:
         arguments.setdefault("prompt", "do it")
     job = await jobs.submit({"agent": "coder", "workspace": str(workspace), "write": True, **arguments})
     result = await jobs.wait(job["job_id"], timeout_seconds=60)
+    if verbose:
+        result = await jobs.result(job["job_id"], verbose=True)
     await jobs.close()
     return result

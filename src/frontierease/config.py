@@ -579,6 +579,9 @@ class AppConfig(_Record):
     timeout_seconds: float = Field(default=120.0, gt=0, le=3600)
     job_queue_timeout_seconds: float = Field(default=600.0, gt=0, le=3600, allow_inf_nan=False)
     job_wait_timeout_seconds: float = Field(default=600.0, gt=0, le=86400, allow_inf_nan=False)
+    # Longest wait of one call, whatever the caller asks for. Below the client's own limit for a tool call, a long
+    # wait ends as "still running" instead of an error.
+    job_wait_limit_seconds: float = Field(default=86400.0, gt=0, le=86400, allow_inf_nan=False)
     job_cleanup_timeout_seconds: float = Field(default=10.0, gt=0, le=120, allow_inf_nan=False)
     worker_report_contract: bool = True
     verification_commands: dict[str, VerificationCommand] = Field(default_factory=dict)

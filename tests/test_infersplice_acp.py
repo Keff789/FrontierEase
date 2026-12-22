@@ -10,6 +10,7 @@ from pathlib import Path
 import psutil
 import pytest
 
+from infersplice import acp_runtime
 from infersplice.acp_runtime import ACPSession
 from infersplice.config import AppConfig
 from infersplice.service import OperationArguments, Service
@@ -26,6 +27,9 @@ from pathlib import Path
 
 def send(message):
     print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+if Path("start-failure").exists():
+    sys.exit(Path("start-failure").read_text())
 
 for line in sys.stdin:
     request = json.loads(line)
@@ -143,6 +147,29 @@ async def test_acp_timeout_records_one_task_deadline(acp_service: tuple[Service,
     report = service.telemetry.timeout_report(task_id=result["task_id"])
     assert report["observed_timeouts"][0]["phase"] == "task"
     assert len(report["observed_timeouts"]) == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"), reason="Linux bubblewrap required")
+async def test_an_agent_that_does_not_start_says_why(acp_service: tuple[Service, Path]) -> None:
+    service, workspace = acp_service
+    reason = "FATAL ERROR: compiled with pclmul enabled, but this feature is not available on this processor"
+    (workspace / "start-failure").write_text(reason)
+    result = await service.execute("delegate", _args(workspace))
+    assert result["error"]["code"] == "acp_handshake_failed"
+    message = result["error"]["detail"]["message"]
+    assert reason in message and "configured-acp" not in message and "\n" not in message
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"), reason="Linux bubblewrap required")
+async def test_the_reason_of_a_failed_start_is_masked_and_short(acp_service: tuple[Service, Path]) -> None:
+    service, workspace = acp_service
+    private = f"{Path.home()}/.config someone.else@mail.example.org api_key=synthetic0123456789"
+    (workspace / "start-failure").write_text(f"cannot sign in: {private}\n" + "more " * 200)
+    message = (await service.execute("delegate", _args(workspace)))["error"]["detail"]["message"]
+    assert "cannot sign in: ~/.config [email] api_key=[redacted]" in message
+    assert len(message) == 400 and message.endswith("…")
+    # The same for words that reach us over the protocol instead of the error output.
+    assert acp_runtime._start_failure("bad api_key=synthetic0123456789") == {"message": "bad api_key=[redacted]"}
 
 
 async def test_acp_write_and_executable_mismatch_fail_closed(acp_service: tuple[Service, Path]) -> None:

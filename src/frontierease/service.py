@@ -51,7 +51,16 @@ from .feedback import (
 )
 from .scheduler import SharedScheduler
 from .telemetry import TaskMetrics, TaskMetricsValues, TelemetryStore
-from .isolation import ISOLATION_DIR, IsolatedCopy, IsolationError, apply_changes, create_copy, remove_copy
+from .isolation import (
+    ISOLATION_DIR,
+    EarlierWork,
+    IsolatedCopy,
+    IsolationError,
+    apply_changes,
+    continue_copy,
+    create_copy,
+    remove_copy,
+)
 from .templates import ACCEPT, apply_template, render_template, resolve_templates, split_values
 from .verification import (
     VerifyRequest,
@@ -99,13 +108,19 @@ _STOPPED_REPORT = (
     "CHECKS: the acceptance check passes, although the worker was stopped ({code}) before it reported\n"
     "OPEN: look for unfinished parts the check does not cover"
 )
+_LOST_NOTE = (
+    "These files changed since the previous turn, and its version of them is gone: {names}. Read them before you edit."
+)
 _FALLBACK_PREFIX = (
     "A previous worker attempted this task in this workspace and {outcome}. Files may already be partly written. "
     "Inspect the current state first, then complete and fix the task.\n\n"
 )
 # Refusals before a worker ran say nothing about the worker; another worker would be refused the same way.
 _MAX_ESCALATIONS = 2
-_QUOTA_ERRORS = frozenset({"acp_usage_limited"})
+# Such a worker never touched the package, so it does not use up an attempt.
+_NEVER_STARTED = frozenset(
+    {"acp_usage_limited", "acp_auth_required", "acp_handshake_failed", "acp_profile_busy", "initialization_timeout"}
+)
 _NO_FALLBACK = frozenset(
     {
         "external_denied", "workspace_denied", "permission_denied", "model_not_allowed", "agent_unavailable",
@@ -211,8 +226,12 @@ class _Continuation:
     scope: str
     expires_at: float
     data_directory: Path | None = None
+    # Where the session worked, and what it left there because its check failed.
+    earlier: EarlierWork | None = None
 
 
+# The same for a worker that takes over a routed package from another one.
+_left_behind: ContextVar[list[EarlierWork] | None] = ContextVar("left_behind", default=None)
 _SESSION_LIMIT = 100
 _SESSION_TTL_SECONDS = 3600.0
 _SESSION_HANDLE = re.compile(r"[0-9a-f]{48}")
@@ -313,6 +332,16 @@ def _discard_stale_copies(workspace: Path) -> None:
                 remove_copy(IsolatedCopy(workspace=workspace.resolve(), path=Path(entry.path).resolve()))
         except OSError:
             continue
+
+
+def _lost_note(files: tuple[str, ...]) -> str:
+    """Tell a worker which files are no longer as it, or the worker before it, left them."""
+    if not files:
+        return ""
+    names = ", ".join(files[:MAX_OUTSIDE_PATHS])
+    if len(files) > MAX_OUTSIDE_PATHS:
+        names += f" and {len(files) - MAX_OUTSIDE_PATHS} more"
+    return _LOST_NOTE.format(names=names)
 
 
 async def _safe_snapshot(workspace: Path) -> Any:
@@ -809,8 +838,12 @@ class Service:
             await self._release_route(key)
 
     async def _execute_routed(self, arguments: OperationArguments) -> dict[str, Any]:
-        with one_package():
-            return await self._route(arguments)
+        token = _left_behind.set([])
+        try:
+            with one_package():
+                return await self._route(arguments)
+        finally:
+            _left_behind.reset(token)
 
     async def _route(self, arguments: OperationArguments) -> dict[str, Any]:
         args = cast(OperationArguments, {k: v for k, v in arguments.items() if k not in {"difficulty", "fallback_agent"}})
@@ -847,7 +880,7 @@ class Service:
             failed_check = isinstance(verification, dict) and verification.get("status") == "failed"
             if (result.get("ok") and not failed_check) or error in _NO_FALLBACK:
                 return result
-            if error not in _QUOTA_ERRORS and escalations >= _MAX_ESCALATIONS:
+            if error not in _NEVER_STARTED and escalations >= _MAX_ESCALATIONS:
                 return result
             target: str | None = None
             if len(tried) == 1 and isinstance(fallback, str) and fallback in self.config.agents and fallback != key:
@@ -868,9 +901,9 @@ class Service:
                     target, claimed = await self._claim_route(pool, "hard"), True
             if target is None:
                 return result
-            # A worker whose subscription allowance is used up did no work: pass on the previous outcome, and
-            # do not count the attempt as an escalation.
-            if error not in _QUOTA_ERRORS:
+            # A worker that never started did no work: pass on the previous outcome, and do not count the attempt
+            # as an escalation.
+            if error not in _NEVER_STARTED:
                 escalations += 1
                 outcome = f"failed with {error}" if error else "its acceptance check failed"
                 if failed_check and isinstance(verification, dict) and verification.get("output_tail"):
@@ -883,6 +916,8 @@ class Service:
                 next_args.pop("model", None)
             previous = {"agent": tried[-1], "task_id": result.get("task_id"), "error": error,
                         "verification": verification.get("status") if isinstance(verification, dict) else None}
+            if error and result["error"].get("detail"):
+                previous["detail"] = result["error"]["detail"]
             chain = [*result.get("fallback_chain", []), previous]
             result = await self._run_tracked(target, next_args, claimed=claimed)
             result["fallback_from"] = previous
@@ -1154,24 +1189,35 @@ class Service:
             started = time.perf_counter()
             ended: float | None = None
             before_snapshot = await _safe_snapshot(workspace) if write else None
+            earlier = continuation.earlier if continuation is not None else next(iter(_left_behind.get() or ()), None)
             # A pi worker with a shell can modify or delete any file through bash, so it always writes in a
             # private copy: neither the profile default nor isolate: false may share the real workspace.
+            # Unfinished work stays in a private copy as well.
             isolate = (
-                (bool(args.get("isolate", self.config.workspace_isolation == "copy")) or agent.pi_shell)
+                (
+                    bool(args.get("isolate", self.config.workspace_isolation == "copy"))
+                    or agent.pi_shell
+                    or (earlier is not None and bool(earlier.changes))
+                )
                 and write
                 and changes_out is not None
             )
             copy: IsolatedCopy | None = None
+            lost: tuple[str, ...] = ()
             if isolate:
                 if before_snapshot is None or before_snapshot.files is None:
                     raise BackendError("isolation_failed")
                 await asyncio.to_thread(_discard_stale_copies, workspace)
                 try:
-                    copy = await asyncio.to_thread(create_copy, workspace, uuid.uuid4().hex)
+                    if earlier is None:
+                        copy = await asyncio.to_thread(create_copy, workspace, uuid.uuid4().hex)
+                    else:
+                        copy, lost = await asyncio.to_thread(continue_copy, workspace, uuid.uuid4().hex, earlier)
                 except IsolationError as exc:
                     raise BackendError(exc.code) from None
             work_dir = copy.path if copy is not None else workspace
             succeeded = False
+            handle: str | None = None
             acceptance = (
                 Acceptance(
                     verify_req,
@@ -1212,12 +1258,14 @@ class Service:
                 return worker_result
 
             try:
+                notes = [_lost_note(lost)]
                 if acceptance is not None and write:
                     await acceptance.prepare(continued=args.get("session_handle") is not None)
-                    noted = f"{prompt}\n\n{acceptance.note}" if acceptance.note else prompt
-                    if len(noted.encode("utf-8")) <= cli.MAX_PROMPT_BYTES:
-                        prompt = noted
+                    notes.append(acceptance.note)
                     started = time.perf_counter()
+                noted = "\n\n".join([prompt, *filter(None, notes)])
+                if len(noted.encode("utf-8")) <= cli.MAX_PROMPT_BYTES:
+                    prompt = noted
                 try:
                     try:
                         result = await _invoke_worker(prompt, resume_session_id)
@@ -1394,8 +1442,12 @@ class Service:
                     if after_snapshot is not None:
                         change_set = diff_workspace_changes(before_snapshot, after_snapshot)
                         if copy is not None and change_set.files is not None:
-                            changes_out["isolation"] = await self._finish_copy(
+                            isolation = await self._finish_copy(
                                 copy, before_snapshot, change_set.files, paths, apply=succeeded
+                            )
+                            changes_out["isolation"] = isolation
+                            self._remember_work(
+                                handle, copy, before_snapshot, change_set.files if "kept" in isolation else ()
                             )
                         elif self.config.workspace_group_writable and change_set.files:
                             await asyncio.to_thread(_make_group_writable, workspace, change_set.files)
@@ -1418,6 +1470,18 @@ class Service:
                     self._native_inflight.discard(data_directory)
                     if not any(item.data_directory == data_directory for item in self._sessions.values()):
                         self._discard_native_state(data_directory)
+
+    def _remember_work(
+        self, handle: str | None, copy: IsolatedCopy, before: Any, left: tuple[Any, ...]
+    ) -> None:
+        """Keep what stayed in a private copy at hand for the next turn of the session or the next worker."""
+        base = {item.path: before.files[item.path].sha256 for item in left if item.path in before.files}
+        work = EarlierWork(copy, left, base)
+        if handle is not None and handle in self._sessions:
+            self._sessions[handle] = replace(self._sessions[handle], earlier=work)
+        next_worker = _left_behind.get()
+        if next_worker is not None:
+            next_worker[:] = [work]
 
     async def _finish_copy(
         self,

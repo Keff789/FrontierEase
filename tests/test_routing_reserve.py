@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from frontierease.cli import AgentResult
 from frontierease.config import AppConfig
 from frontierease.errors import BackendError
@@ -118,3 +120,23 @@ def test_reserve_only_configuration_offers_no_auto(tmp_path: Path) -> None:
     assert any(agent.routing == "reserve" for agent in service.config.agents.values())
     tools = {tool.name: tool for tool in _make_tools(["reserve_a"], [], routing=False)}
     assert "auto" not in tools["delegate_async"].inputSchema["properties"]["agent"]["enum"]
+
+
+@pytest.mark.parametrize(
+    "code",
+    ["acp_usage_limited", "acp_auth_required", "acp_handshake_failed", "acp_profile_busy", "initialization_timeout"],
+)
+async def test_a_worker_that_never_started_does_not_use_up_an_attempt(tmp_path: Path, monkeypatch, code: str) -> None:
+    service = _service(tmp_path)
+    calls: list[tuple[str, str]] = []
+    failed = BackendError("cli_failed", failure_source="exit_status")
+    not_started = BackendError(code, detail={"message": "too old a processor"})
+    monkeypatch.setattr(
+        "frontierease.cli.run_agent",
+        _runner(service, {"fast": failed, "strong": failed, "reserve_a": not_started}, calls),
+    )
+    result = await service.execute("delegate", {"agent": "auto", "workspace": str(tmp_path), "prompt": "p"})
+    assert result["ok"] and result["routed_agent"] == "reserve_b"
+    assert calls[-1][1] == calls[-2][1]  # what the worker before that one left is still what counts
+    assert [step.get("detail") for step in result["fallback_chain"]] == [None, None, {"message": "too old a processor"}]
+
