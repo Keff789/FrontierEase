@@ -136,6 +136,7 @@ MAX_REVIEW_FILES = 20
 MAX_REVIEW_DEFECTS = 15
 # The reviewer already knows the check passed; anything else is noise in a review of a passing package.
 _PEER_REVIEW_NOTES = "The acceptance check already passed; report only defects against the spec or clear bugs."
+_MORE_DEFECTS = re.compile(r"(\d{1,4}) more\b", re.IGNORECASE)
 _PEER_REVIEW_FIX = (
     "A reviewer found these possible defects. Fix the real ones, ignore false alarms, keep the tests passing."
 )
@@ -146,6 +147,8 @@ MAX_UNAPPLIED_DELETIONS = 10
 _DEADLINE_ERRORS = frozenset({"timeout", "timed_out", "backend_timeout"})
 # FrontierEase stopped the worker, which may have been finished: its work counts if the acceptance check passes.
 _STOPPED_EARLY = frozenset({"task_timeout", "inactivity_timeout", "worker_stalled"})
+# Results of a check that does not speak against the work, although it may say nothing about it.
+_GOOD_ENOUGH = frozenset({"passed", "inconclusive"})
 # Failures after which the files are not worth checking: nothing ran.
 _NO_VERIFY_AFTER_FAILURE = frozenset(
     {"queue_timeout", "service_closed", "sandbox_unavailable", "backend_unavailable", "backend_unreachable",
@@ -299,12 +302,12 @@ def _missing_files(workspace: Path, work_dir: Path, paths: tuple[Path, ...] | No
     return [name for name in names if name not in known and not (work_dir / name).exists()]
 
 
-def _review_defects(reply: str) -> list[str]:
-    """Defect lines (``path:line problem``) of a peer review reply; ``no defects`` and prose count as none."""
-    text = reply.strip()
-    if text.lower() == "no defects":
-        return []
-    return [line.strip() for line in text.splitlines() if line.strip() and ":" in line][:MAX_REVIEW_DEFECTS]
+def _review_defects(reply: str) -> tuple[list[str], int]:
+    """Defect lines (``path:line problem``) of a peer review and how many more there are; prose counts as none."""
+    lines = [line.strip() for line in reply.splitlines()]
+    more = [int(match.group(1)) for match in map(_MORE_DEFECTS.match, lines) if match is not None]
+    named = [line for line in lines if ":" in line and not _MORE_DEFECTS.match(line)]
+    return named[:MAX_REVIEW_DEFECTS], sum(more) + max(0, len(named) - MAX_REVIEW_DEFECTS)
 
 
 def _make_group_writable(workspace: Path, files: Any) -> None:
@@ -1396,7 +1399,7 @@ class Service:
                             )
                             await _check()
                 if peer_review_enabled and (
-                    verify_req is None or checked.get("status") in {"passed", "inconclusive"}
+                    verify_req is None or checked.get("status") in _GOOD_ENOUGH
                 ):
                     # A fresh read-only session of the same agent reviews the changes against the spec once
                     # before the package returns; only counts reach the caller, never the review transcript.
@@ -1435,7 +1438,7 @@ class Service:
                             peer["status"] = "review_failed"
                         else:
                             result = replace(result, metrics=_merge_agent_metrics(result.metrics, review.metrics))
-                            defects = _review_defects(review.text)
+                            defects, left_out = _review_defects(review.text)
                             if defects:
                                 fix_prompt = _with_report_contract(
                                     "\n".join(defects) + "\n\n" + _PEER_REVIEW_FIX, enabled=contract_enabled
@@ -1446,17 +1449,19 @@ class Service:
                                 )
                                 peer["status"] = "fixed"
                                 peer["defects"] = len(defects)
+                                if left_out:
+                                    peer["defects_left_out"] = left_out  # the worker did not hear of them
                                 if acceptance is not None:
                                     # The fix turn may have broken the accepted work: check it again, like the
                                     # repair path does, and let a failed re-check mark the fix as failed.
                                     await _check()
-                                    if checked["status"] not in {"passed", "inconclusive"}:
+                                    if checked["status"] not in _GOOD_ENOUGH:
                                         peer["status"] = "fix_failed"
                             else:
                                 peer.update(status="clean", defects=0)
                     if peer_review_out is not None:
                         peer_review_out.update(peer)
-                succeeded = checked.get("status") != "failed" and checked.get("accept", "passed") == "passed"
+                succeeded = checked.get("status") != "failed" and checked.get("accept", "passed") in _GOOD_ENOUGH
                 return result, handle
             except (TimeoutError, BackendError) as exc:
                 if isinstance(exc, BackendError) and exc.code not in _DEADLINE_ERRORS:

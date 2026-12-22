@@ -180,7 +180,10 @@ BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
             "Review files in this workspace without changing anything.\n"
             "- `files` lists what to review (comma-separated); `spec`, if given, is the reference.\n"
             "- Report only concrete defects: wrong behaviour, missing cases, broken interfaces. One line each as "
-            "`path:line problem`, most severe first, at most 15. Reply `no defects` if you find none.\n"
+            "`path:line problem`, most severe first. With a `spec`, end the line with the words of it that the code "
+            "violates, in quotes, or with `not in spec`.\n"
+            "- Name at most 15. If you found more, add a last line `N more defects` with their number. Reply `no "
+            "defects` if you find none.\n"
             "`notes` holds what the references do not say."
         ),
         required=("files",),

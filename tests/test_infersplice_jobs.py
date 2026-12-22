@@ -490,15 +490,21 @@ async def test_job_store_does_not_evict_a_cancelled_job_while_it_cleans_up():
 
 
 async def test_read_only_answer_is_returned_whole_and_bounded():
-    answer = "Q1 core/config.py:27 DEFAULT_LISTEN\n" + "fact line\n" * 100
+    answer = "Q1 core/config.py:27 DEFAULT_LISTEN\n" + "fact line\n" * 550
     response = {"ok": True, "read_only": True, "result": answer, "task_id": "b" * 32, "metrics": {}}
     jobs = JobManager(AsyncMock(return_value=response), store=JobStore())
     result = await jobs.wait((await jobs.submit(ARGS))["job_id"])
     assert result["summary"] == answer.strip()
-    long = {**response, "result": "y" * 5000}
-    jobs = JobManager(AsyncMock(return_value=long), store=JobStore())
-    result = await jobs.wait((await jobs.submit(ARGS))["job_id"])
-    assert len(result["summary"]) == 3000 and result["summary"].endswith("…")
+    # A longer one ends with a whole line and says that something is missing, and where to find it.
+    line = "a.py:70 wrong answer"  # the limit falls inside one of them
+    for long in ("y" * 9000, f"{line}\n" * 900):
+        jobs = JobManager(AsyncMock(return_value={**response, "result": long}), store=JobStore())
+        job = (await jobs.submit(ARGS))["job_id"]
+        kept, note = (await jobs.wait(job))["summary"].rsplit("\n", 1)
+        assert long.startswith(kept) and set(kept.splitlines()) in ({line}, {kept})
+        missing = len(long.strip()) - len(kept)
+        assert note == f"[cut: {missing} more characters, job_result with verbose: true returns them]"
+        assert (await jobs.result(job, verbose=True))["response"]["result"] == long
 
 
 async def test_a_long_wait_shows_signs_of_life_until_the_answer(monkeypatch):

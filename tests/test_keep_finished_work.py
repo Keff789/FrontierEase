@@ -256,6 +256,8 @@ def test_covers_files_directories_and_test_ids() -> None:
         # the same with `-rE`: only errors are listed
         (".F [ 50%]\nE. [100%]\n== short test summary info ==\nERROR t.py::b - x", None, None),
         ("R,F [ 50%]\nF\n== short test summary info ==\nFAILED t.py::a - x", None, None),  # letters of a plugin
+        # the reason of a skipped test may say anything
+        ("sF [100%]\n== short test summary info ==\nSKIPPED [1] t.py:1: 3 failed before\nFAILED t.py::a", None, {"t.py::a"}),
         # a parameter may contain what usually separates the reason
         ("FAILED t.py::a[x - y] - E: [1]\nFAILED t.py::a[x - z]\nFAILED t.py::b - E: [1]\n3 failed in 1s", (3, 0), {"t.py::a[x - y]", "t.py::a[x - z]", "t.py::b"}),
         ("5 failed\n=== short test summary info ==\nFAILED t.py::a - x\n1 failed, 2 passed in 1s", (1, 2), {"t.py::a"}),

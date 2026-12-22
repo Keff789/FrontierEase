@@ -35,7 +35,7 @@ This was checked with Claude Code 2.1.334 using a temporary profile, a synthetic
 
 ### Template: explore
 
-A read-only template that answers a question about the workspace with `path:line` references. The answer is returned whole (up to 3000 characters) without a report contract.
+A read-only template that answers a question about the workspace with `path:line` references. The answer is returned whole, without a report contract. Beyond 6000 characters it is cut after a line, and the last line says how much is missing; `job_result` with `verbose: true` returns all of it. The same goes for `review`.
 
 ~~~json
 {
@@ -95,7 +95,7 @@ agents:
 
 Off by default. In the XL benchmark it found and fixed defects but doubled the wall time and did not catch missing test files, because it reviews only changed files.
 
-The `peer_review` argument on a delegation (or `AgentConfig.peer_review: true` for all write packages) adds a read-only review session after the acceptance check. The result contains a `peer_review` field: `clean`, `fixed`, `fix_failed`, `skipped`, or `review_failed`.
+The `peer_review` argument on a delegation (or `AgentConfig.peer_review: true` for all write packages) adds a read-only review session after the acceptance check. The result contains a `peer_review` field: `clean`, `fixed`, `fix_failed`, `skipped`, or `review_failed`. `defects` counts the findings the worker was asked to fix, `defects_left_out` those beyond the 15 it can be sent.
 
 ~~~json
 {

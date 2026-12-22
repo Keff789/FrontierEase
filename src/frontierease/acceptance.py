@@ -10,7 +10,7 @@ import asyncio
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -52,6 +52,10 @@ _KNOWN_FAILURES_NOTE = (
 _NOT_COUNTED = ", and the acceptance check does not count them"
 _NOT_RESTORED = "The caller's tests could not be put back in place: something else blocks their path."
 _FAILING = frozenset({"failed", "timed_out"})
+# The check ends well, although all tests may have been skipped.
+_NOT_FAILING = frozenset({"passed", "inconclusive"})
+# What pytest returns when it finds no tests, or only files that are skipped as a whole.
+_NO_TESTS = 5
 # Test files, and whatever else lies in a folder `tests`.
 _TEST_PATH = re.compile(r"(?:^|/)(?:tests(?:/|$)|(?:test_[^/]*|[^/]*_test|conftest)\.py$)")
 
@@ -113,6 +117,11 @@ def _file(test: str) -> str:
     return test.split("::", 1)[0]
 
 
+def _some_left_out(report: Mapping[str, Any]) -> bool:
+    """Whether tests of this run were skipped or expected to fail: they are green without showing anything."""
+    return not {"skipped", "xfailed"}.isdisjoint(report.get("tests", ()))
+
+
 class Acceptance:
     """Runs the check a caller asked for on the files of one worker."""
 
@@ -151,12 +160,19 @@ class Acceptance:
         # What is known about these tests on the files from before the work.
         self._given_before: str | None = None
         self._own_show_work: bool | None = None
+        # The most tests that any check of this package ran.
+        self._ran = 0
 
     def _is_test(self, path: str) -> bool:
         return bool(_TEST_PATH.search(path)) or any(covers(_file(name), path) for name in self.own)
 
     def _is_target(self, test: str) -> bool:
         return any(covers(target, test) for target in self.targets)
+
+    def _is_checked(self, test: str) -> bool:
+        """Whether the check runs this test: its arguments may name others."""
+        named = [item for item in self.request.args if not item.startswith("-")]
+        return not named or any(covers(item, test) for item in named)
 
     async def prepare(self, *, continued: bool = False) -> None:
         """Run the check once before the worker starts and note what fails already.
@@ -198,57 +214,87 @@ class Acceptance:
         return await self._status(request, self.work_dir)
 
     async def run(self) -> dict[str, Any]:
-        """Run the check. `inconclusive` means that it passes, but would do so without the work as well."""
+        """Run the check. `inconclusive` means that it passes, but says nothing about the work."""
         self._own_show_work = None
         restored = self.given.restore(self.work_dir) if self.given is not None else []
         report = await run_verification(self.request, self.work_dir, self.baseline)
+        self._note_lost_tests(report)
         if restored is None:
             report.update(status="failed", accept="failed", exit_code=None, output_tail=_NOT_RESTORED)
         elif self.given is not None:
             await self._run_given(self.given.request, report)
             if restored:
                 report["accept_restored"] = restored
-        if report["status"] == "passed":
+        if report["status"] in _NOT_FAILING:
             await self._weigh(report)
         return report
+
+    def _note_lost_tests(self, report: dict[str, Any]) -> None:
+        """A check can also be repaired by dropping the tests that fail."""
+        if "tests" in report:
+            ran = sum(report["tests"].get(kind, 0) for kind in ("passed", "failed", "subtests_passed"))
+            if ran < self._ran:
+                report["tests_lost_in_repair"] = self._ran - ran
+            self._ran = max(self._ran, ran)
 
     async def _run_given(self, request: VerifyRequest, report: dict[str, Any]) -> None:
         """Run the caller's tests by themselves, so nothing in the arguments of the check can leave them out."""
         result = await run_verification(request, self.work_dir, self.baseline)
         report["accept"] = result["status"]
         report["duration_ms"] = round(report["duration_ms"] + result["duration_ms"], 3)
-        if report["status"] == "passed" and result["status"] != "passed":
+        if report["status"] in _NOT_FAILING and result["status"] != "passed":
             report.update({key: result[key] for key in ("status", "exit_code", "output_tail")})
+        if _some_left_out(result):
+            report["accept_tests"] = result["tests"]
+            reasons = [*report.get("skip_reasons", []), *result.get("skip_reasons", [])]
+            report["skip_reasons"] = list(dict.fromkeys(reasons))
 
     async def _weigh(self, report: dict[str, Any]) -> None:
-        """Name the tests that pass without the work as well."""
+        """Decide whether a check that passes says anything about the work, and name the tests that do not."""
         given = self.given.request.args if self.given is not None and self._given_before == "passed" else ()
-        before, changed = await self._own_on_old_code()
-        weak = [name for name, status in before.items() if status == "passed"]
-        if weak and len(weak) == len(self.own) and self._given_before not in _FAILING:
-            report["status"] = "inconclusive"
-        else:
-            # One the worker left alone is only there to keep passing.
-            weak = [name for name in weak if any(covers(_file(name), path) for path in changed)]
-        if before:
-            self._own_show_work = not weak and any(status in _FAILING for status in before.values())
+        skipped = await self._skipped_altogether() if _some_left_out(report) else []
+        before, changed = await self._own_on_old_code([name for name in self.own if name not in skipped])
+        weak = [name for name, status in before.items() if status in _NOT_FAILING]
+        proven = self._given_before in _FAILING and report["accept"] == "passed"  # by the caller's tests
+        silent = bool(self.own) and len(weak) + len(skipped) == len(self.own)
+        if proven or silent:
+            report["status"] = "passed" if proven else "inconclusive"
+        # One the worker left alone is only there to keep passing.
+        touched = [name for name in (*weak, *skipped) if any(covers(_file(name), path) for path in changed)]
+        if any(self._is_checked(name) for name in before):
+            failing = [name for name, status in before.items() if status in _FAILING]
+            self._own_show_work = not touched and any(self._is_checked(name) for name in failing)
+        if proven or not silent:
+            weak = [name for name in weak if name in touched]
         if weak or given:
             report["pass_without_changes"] = [*weak, *given]
+        if skipped:
+            report["all_skipped"] = skipped
 
-    async def _own_on_old_code(self) -> tuple[dict[str, str], tuple[str, ...]]:
-        """Status of each of the package's tests on the old code, and the test files the worker changed."""
-        before: dict[str, str] = {}
-        if self.own and self._changes_code and uses_pytest(self.request):
+    async def _skipped_altogether(self) -> list[str]:
+        """The package's tests of which not a single one runs."""
+        skipped = []
+        async for name, result in self._each_alone(self.own, self.work_dir):
+            if result["status"] == "inconclusive" or result["exit_code"] == _NO_TESTS:
+                skipped.append(name)
+        return skipped
+
+    async def _each_alone(self, names: Iterable[str], folder: Path) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+        """Run these tests one name at a time, as far as the command allows it and the time suffices."""
+        end = time.monotonic() + BASELINE_SECONDS
+        for name in names:
+            request = alone(self.request, (name,))
+            if request is not None and time.monotonic() < end:
+                yield name, await run_verification(quick(request), folder, self.baseline)
+
+    async def _own_on_old_code(self, names: list[str]) -> tuple[dict[str, str], tuple[str, ...]]:
+        """Status of each of these tests on the old code, and the test files the worker changed."""
+        if names and self._changes_code and uses_pytest(self.request):
             async with self._old_code() as old:
                 if old is not None:
                     folder, changed = old
-                    end = time.monotonic() + BASELINE_SECONDS
-                    for name in self.own:
-                        request = alone(self.request, (name,))
-                        if request is not None and time.monotonic() < end:
-                            before[name] = await self._status(quick(request), folder)
-                    return before, changed
-        return before, ()
+                    return {name: result["status"] async for name, result in self._each_alone(names, folder)}, changed
+        return {}, ()
 
     async def shows_work(self) -> bool:
         """Whether the check, which passes now, would fail without the work.

@@ -30,12 +30,21 @@ from .workspace_changes import MAX_REPORTED_FILES
 Execute = Callable[[str, OperationArguments], Awaitable[dict[str, Any]]]
 _RESULT_PREFIX = "infersplice_result:"
 _SUMMARY_LIMIT = 480
-# A read-only package's answer is its deliverable: return it whole (bounded) instead of a one-line excerpt.
-_ANSWER_LIMIT = 3000
+# A read-only package's answer is its deliverable: return it whole (bounded) instead of a one-line excerpt. A review
+# with 15 defects and a quote for each takes about 5500 characters.
+_ANSWER_LIMIT = 6000
 _MAX_WAIT_SECONDS = 86400.0
 _REPORT_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?(CHANGED|CHECKS|OPEN)\s*:(.*)$")
 _MAX_REPORT_BLOCK_LINES = 10
 MAX_ISOLATION_PATHS = 10
+
+
+def _shorten_answer(answer: str) -> str:
+    """Cut an answer that is too long after a whole line, and say so: a missing finding must not go unnoticed."""
+    if len(answer) <= _ANSWER_LIMIT:
+        return answer
+    kept = answer[:_ANSWER_LIMIT].rsplit("\n", 1)[0].rstrip()
+    return f"{kept}\n[cut: {len(answer) - len(kept)} more characters, job_result with verbose: true returns them]"
 
 
 def _extract_report_block(output: str) -> str | None:
@@ -271,14 +280,12 @@ class JobManager:
         if record.status is JobStatus.SUCCEEDED and isinstance(output, str):
             report_block = _extract_report_block(output)
             if response.get("read_only") and report_block is None:
-                summary = output.strip()
-                limit = _ANSWER_LIMIT
+                summary = _shorten_answer(output.strip())
             else:
                 # Prefer the structured self-report block when present; otherwise fall back to a compact excerpt.
                 summary = report_block if report_block is not None else " ".join(output.split())
-                limit = _SUMMARY_LIMIT
-            if len(summary) > limit:
-                summary = summary[: limit - 1].rstrip() + "…"
+                if len(summary) > _SUMMARY_LIMIT:
+                    summary = summary[: _SUMMARY_LIMIT - 1].rstrip() + "…"
         changed_files: list[dict[str, Any]] | None = None
         changed_files_truncated = False
         changed_lines: dict[str, int | None] | None = None

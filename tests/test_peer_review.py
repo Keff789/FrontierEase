@@ -361,7 +361,7 @@ async def test_defect_count_is_capped_and_prose_ignored(tmp_path: Path, monkeypa
     seen: list[dict[str, Any]] = []
     calls = _install(monkeypatch, script)
     res = await _run(service, workspace, peer_review=True)
-    assert res["peer_review"] == {"status": "fixed", "defects": 15}
+    assert res["peer_review"] == {"status": "fixed", "defects": 15, "defects_left_out": 3}
     fix_prompt = calls[2]["prompt"]
     assert "a.py:15 problem" in fix_prompt and "a.py:16 problem" not in fix_prompt
     assert "looks good" not in fix_prompt
@@ -399,7 +399,9 @@ def test_delegation_tools_accept_peer_review() -> None:
 
 
 def test_review_defect_counting() -> None:
-    assert _review_defects("  NO DEFECTS \n") == []
-    assert _review_defects("a.py:1 bad\n\nb.py:2 worse\nprose without a colon") == ["a.py:1 bad", "b.py:2 worse"]
+    assert _review_defects("  NO DEFECTS \n") == ([], 0)
+    assert _review_defects("a.py:1 bad\n\nb.py:2 worse\nprose without a colon") == (["a.py:1 bad", "b.py:2 worse"], 0)
     many = [f"a.py:{n} x" for n in range(20)]
-    assert len(_review_defects("\n".join(many))) == 15
+    assert _review_defects("\n".join(many)) == (many[:15], 5)
+    # The reviewer may say itself that there is more.
+    assert _review_defects("\n".join([*many[:15], "7 more defects: in b.py"])) == (many[:15], 7)

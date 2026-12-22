@@ -23,8 +23,12 @@ _MAX_VERIFY_ARG_LEN = 256
 # The check before the work is a help, not a gate: it may not hold up the worker for long.
 BASELINE_SECONDS = 120.0
 MAX_REPORTED_FAILURES = 10
+MAX_SKIP_REASONS = 5
 # pytest-cov also exits with 1 when only the coverage is too low; its message starts like this.
 _COVERAGE_FAILURE = re.compile(r"^(?:FAIL|ERROR:?) .*coverage", re.IGNORECASE | re.MULTILINE)
+# Changes only what pytest prints: why tests were skipped, then the failures, in plain text. The options of the
+# command come later and win.
+_PYTEST_OUTPUT = "--color=no -rsfE"
 
 
 @dataclass(frozen=True)
@@ -132,7 +136,7 @@ def build_repair_prompt(command_id: str, output_tail: str) -> str:
     )
 
 
-def _verification_env(command: VerificationCommand) -> dict[str, str]:
+def _verification_env(request: VerifyRequest) -> dict[str, str]:
     """Build a minimal environment with SAFE_PATH and explicitly allowed variables only."""
     env = {
         "PATH": cli.SAFE_PATH,
@@ -141,10 +145,12 @@ def _verification_env(command: VerificationCommand) -> dict[str, str]:
         "FRONTIEREASE_DELEGATION_DEPTH": "1",
         "INFERSPLICE_DELEGATION_DEPTH": "1",
     }
-    for name in command.allow_env:
+    for name in request.command.allow_env:
         value = os.environ.get(name)
         if value is not None:
             env[name] = value
+    if uses_pytest(request):
+        env["PYTEST_ADDOPTS"] = f"{_PYTEST_OUTPUT} {env.get('PYTEST_ADDOPTS', '')}".rstrip()
     return env
 
 
@@ -216,17 +222,34 @@ async def failing_before(request: VerifyRequest, workspace: Path) -> frozenset[s
     return (pytest_output.failed_tests(output) or frozenset()) if exit_code else frozenset()
 
 
+def _named_skips(output: str) -> list[str]:
+    """A few reasons why tests were skipped."""
+    reasons = pytest_output.skip_reasons(output)
+    named = [reason[:200] for reason in reasons[:MAX_SKIP_REASONS]]
+    return [*named, f"and {len(reasons) - len(named)} more"] if len(reasons) > len(named) else named
+
+
 async def run_verification(request: VerifyRequest, workspace: Path, baseline: Baseline = Baseline()) -> dict[str, Any]:
-    """Run the acceptance check. Failures of the baseline are reported separately and, if excused, do not fail it."""
+    """Run the acceptance check. Failures of the baseline are reported separately and, if excused, do not fail it.
+
+    `inconclusive` is a pytest run that ends well without a single test that passed: all others were skipped.
+    """
     started = time.perf_counter()
     exit_code, output, status = await _run_command(request, workspace)
+    tests = pytest_output.tally(output) if uses_pytest(request) else {}
+    good = "inconclusive" if tests and "passed" not in tests else "passed"
     report: dict[str, Any] = {
-        "status": status,
+        "status": good if exit_code == 0 else status,
         "command": request.command_id,
         "exit_code": exit_code,
         "duration_ms": round((time.perf_counter() - started) * 1000, 3),
-        "output_tail": tail_output(output, request.command.max_output_bytes),
     }
+    if tests:
+        report["tests"] = tests
+        if reasons := _named_skips(output):
+            report["skip_reasons"] = reasons
+        output = pytest_output.without_skips(output)
+    report["output_tail"] = tail_output(output, request.command.max_output_bytes)
     # Exit code 1 means that all tests ran and some failed; anything else may hide tests that never ran.
     failed = pytest_output.failed_tests(output) if baseline.failed and exit_code == 1 else None
     if failed:
@@ -237,7 +260,7 @@ async def run_verification(request: VerifyRequest, workspace: Path, baseline: Ba
             if len(names) > MAX_REPORTED_FAILURES:
                 report[field + "_total"] = len(names)
         if failed <= baseline.excused and not _COVERAGE_FAILURE.search(output):
-            report["status"] = "passed"
+            report["status"] = good
             report["output_tail"] = tail_output(output, request.command.max_output_bytes, max_lines=1)
     return report
 
@@ -246,7 +269,7 @@ async def _run_command(request: VerifyRequest, workspace: Path) -> tuple[int | N
     """Execute one validated verification command inside the workspace without a shell: exit code, output, status."""
     command = request.command
     full_argv = [*command.argv, *request.args]
-    env = _verification_env(command)
+    env = _verification_env(request)
     use_bwrap = sys.platform == "linux" and shutil.which("bwrap", path=cli.SAFE_PATH) is not None
 
     try:

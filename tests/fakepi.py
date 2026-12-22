@@ -42,9 +42,9 @@ def reply(text="done", stop="stop"):
 emit(type="session", id="0b9f5a3e-1111-4222-8333-444455556666")
 """
 
-# Runs the test functions of the named files and reports like `pytest -q`.
+# Runs the test functions of the named files and reports like `pytest -q`. `unittest.SkipTest` skips, as in pytest.
 _PYTEST = """
-import sys, traceback
+import os, sys, traceback, unittest
 from pathlib import Path
 named = [Path(item) for item in sys.argv[1:] if not item.startswith("-")] or [Path("tests")]
 files = [path for item in named for path in (sorted(item.glob("test_*.py")) if item.is_dir() else [item])]
@@ -53,10 +53,13 @@ if missing:
     print(f"ERROR: file or directory not found: {missing[0]}\\n\\nno tests ran in 0.00s"); raise SystemExit(4)
 sys.path.insert(0, ".")
 failed, reasons, passed, letters, spaces = [], [], 0, "", {}
+skipped = []
 for path in files:
     spaces[path] = {}
     try:
         exec(compile(path.read_text(), str(path), "exec"), spaces[path])
+    except unittest.SkipTest as exc:  # a whole file has no letter
+        skipped.append(f"SKIPPED [1] {path}:1: {exc}"); del spaces[path]
     except Exception as exc:
         print(f"=== short test summary info ===\\nERROR {path} - {type(exc).__name__}: {exc}\\n1 error in 0.01s")
         raise SystemExit(2)
@@ -64,13 +67,19 @@ for path, space in spaces.items():
     for name in [name for name in space if name.startswith("test_")]:
         try:
             space[name](); passed += 1; letters += "."
+        except unittest.SkipTest as exc:
+            skipped.append(f"SKIPPED [1] {path}:1: {exc}"); letters += "s"
         except Exception as exc:
             reasons.append(traceback.format_exc()); failed.append(f"FAILED {path}::{name} - {type(exc).__name__}: {exc}")
             letters += "F"
 print(letters, "[100%]\\n=== FAILURES ===\\n" + "\\n".join(reasons))
-print("=== short test summary info ===", *failed, sep="\\n")
+explained = skipped if "s" in os.environ.get("PYTEST_ADDOPTS", "").partition(" -r")[2] else []
+print("=== short test summary info ===", *explained, *failed, sep="\\n")
 if sys.argv.count("-q") < 2:  # like pytest, no counts when asked to be quiet twice
-    print(", ".join([f"{len(failed)} failed"] * bool(failed) + [f"{passed} passed"]) + " in 0.01s")
+    counts = {"failed": len(failed), "passed": passed, "skipped": len(skipped)}
+    print(", ".join(f"{number} {name}" for name, number in counts.items() if number) or "no tests ran", "in 0.01s")
+if not letters:
+    raise SystemExit(5)
 raise SystemExit(1 if failed else 0)
 """
 

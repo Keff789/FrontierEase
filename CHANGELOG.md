@@ -9,6 +9,12 @@ All notable user-visible changes will be documented here. Releases follow Semant
 - A repair turn that breaks off (time limit, stall, used-up allowance) no longer hides the result of the first turn: the package returns with its failed check, `verification.repair_error` names the reason, and the usage of both turns counts. If the files pass by then, the work is delivered like that of any stopped worker.
 - `repair_attempts: 1` is no longer refused (`invalid_verification`) for a worker that cannot continue its session. With `agent: "auto"`, one such worker in the pool was enough to refuse the package.
 - The repair turn is told that its own tests may be the problem: a test that is wrong or cannot pass in the sandbox should be rewritten, not weakened. Before, it was only told not to touch the check.
+- Pytest checks say what became of the tests: `verification.tests` holds the numbers (`passed`, `failed`, `skipped`, `xfailed`), whatever the verbosity of the command, and `skip_reasons` up to five reasons with their file. Before, a check that skipped most of its tests just said `passed`.
+- Skipped tests no longer prove anything: if no test passed, or all tests a package names in `tests` were skipped, the status is `inconclusive` instead of `passed`. `all_skipped` names tests that never ran, also a single file among others. The caller's `accept` tests have to run as well; if they pass and failed before the start, they settle it.
+- `verification.tests_lost_in_repair` says how many fewer tests ran after the repair turn than before it.
+- Pytest checks run with `PYTEST_ADDOPTS=--color=no -rsfE`. It changes only what pytest prints; options of the command win.
+- The `review` template asks for the words of the spec that each defect violates, and for the number of defects beyond the 15 it names. `peer_review.defects_left_out` counts those the worker did not hear of. Answers of read-only packages (`explore`, `review`) are returned up to 6000 characters instead of 3000; a longer one ends with a whole line and says how much is missing.
+- Fixed: a stopped worker could count as finished because of tests that the check did not run, if the caller named other tests in `verify.args`.
 
 ## [0.9.0] - 2026-12-22
 

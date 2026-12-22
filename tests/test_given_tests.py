@@ -507,6 +507,34 @@ async def test_an_old_failure_does_not_show_the_work_of_a_stopped_worker(
     assert result["verification"]["known_failures"] == ["tests/test_old.py::test_network"]
 
 
+FINE = "def test_fine():\n    pass\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "other", "tests", "args", "delivered"),
+    [
+        (RIGHT, FINE, [], ["tests/test_other.py"], False),
+        (RIGHT, FINE, ["tests/test_other.py"], ["tests/test_other.py"], False),
+        (RIGHT, GIVEN, [], ["tests/test_other.py"], False),  # failed before, so the check excuses it
+        (RIGHT + _test(GIVEN, "test_new.py"), FINE, [], ["tests/test_new.py"], True),  # needs the work
+        (RIGHT, FINE, [], ["tests"], True),
+        (RIGHT, FINE, [], ["-q"], True),  # everything
+        (RIGHT + _test(FINE, "test_more.py"), FINE, ["tests/test_more.py"], ["-q"], False),  # maybe unfinished
+    ],
+)
+async def test_only_tests_that_the_check_runs_show_the_work(
+    tmp_path: Path, body: str, other: str, tests: list[str], args: list[str], delivered: bool
+) -> None:
+    """The caller may name other tests for the check. Those of the package fail without the work, but maybe also with it."""
+    service, workspace = _service(tmp_path, body + STALL, pi_stall_test_runs=3)
+    (workspace / "tests/test_given.py").rename(workspace / "tests/test_other.py").write_text(other)
+    names = ",".join(["tests/test_own.py", *tests])
+    package = {**_package(tests=names, files=f"calc.py,{names}"), "verify": {"command": "check", "args": args}}
+    result = await run(service, workspace, **package)
+    assert result["ok"] == delivered
+    assert result["verification"]["status"] == ("passed" if delivered else "inconclusive")
+
+
 async def test_a_rewritten_test_does_not_deliver_a_stopped_worker(tmp_path: Path) -> None:
     """The test failed before and passes now, but only because the worker emptied it."""
     service, workspace = _service(tmp_path, _test("def test_answer():\n    pass\n", "test_given.py") + STALL, pi_stall_test_runs=3)
