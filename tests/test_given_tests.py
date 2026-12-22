@@ -113,6 +113,7 @@ async def test_the_worker_cannot_bend_them(tmp_path: Path, tamper: str, isolated
     assert check["accept_restored"] == ["tests/test_given.py"]
     assert (workspace / "tests/test_given.py").read_text() == GIVEN
 
+    package["verify"]["args"] = ["tests/test_own.py", "tests/test_given.py"]  # the check itself needs them as well
     service, workspace = _service(tmp_path / "right", RIGHT + tamper + "reply()", pi_shell=isolated)
     result = await run(service, workspace, **package)
     assert result["verification"]["status"] == "passed" and result["verification"]["accept_restored"]
