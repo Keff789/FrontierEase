@@ -168,7 +168,7 @@ Wait for the returned `job_id` with one `wait_jobs` call. The `feature` template
 | [Contributing](CONTRIBUTING.md) | Contribution workflow and project standards. |
 | [Security policy](SECURITY.md) | Security reporting and handling policy. |
 | [Coding agent instructions](AGENTS.md) | Instructions for human and AI-assisted changes. |
-| [Changelog](CHANGELOG.md) | Released user-visible changes from 0.1.0 to 0.9.0. |
+| [Changelog](CHANGELOG.md) | Released user-visible changes from 0.1.0 to 0.10.0. |
 
 ## Status
 

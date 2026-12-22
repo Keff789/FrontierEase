@@ -4,6 +4,8 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
 - After a failed acceptance check the worker that did the work now gets one turn to fix it, before `agent: "auto"` or a `fallback_agent` hands the package to somebody else and before it returns to the caller. It keeps its session, so it does not have to read everything again. `verify.repair_attempts` is `1` by default; `0` restores the old behaviour. It needs a worker that can continue its session, and a write package.
 - Both turns share the time limit of the worker. Before, a repair on request got the full limit again.
 - A repair turn that breaks off (time limit, stall, used-up allowance) no longer hides the result of the first turn: the package returns with its failed check, `verification.repair_error` names the reason, and the usage of both turns counts. If the files pass by then, the work is delivered like that of any stopped worker.
