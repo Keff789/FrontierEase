@@ -136,13 +136,19 @@ async def test_item_vars_override_top_level_vars(tmp_path: Path, monkeypatch: py
     assert second["paths"] == ["pkg/two.py", "tests/test_two.py"]
 
 
+@pytest.mark.parametrize(
+    ("broken", "code"),
+    [
+        ({"module": "pkg/x.py", "spec": "SPEC.md#x"}, "invalid_template"),  # missing required "tests"
+        ({"module": "../x.py", "tests": "tests/test_x.py", "spec": "SPEC.md#x"}, "invalid_paths"),
+    ],
+)
 async def test_invalid_item_reports_its_index_and_submits_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: dict[str, str], code: str
 ) -> None:
     service, workspace = _service(tmp_path)
     calls, jobs = _capturing(service, monkeypatch, 3)
     server = mcp_server.make_server(service, jobs=jobs)
-    broken = {"module": "pkg/x.py", "spec": "SPEC.md#x"}  # missing required "tests"
     try:
         isError, payload = await _call(
             server,
@@ -158,9 +164,9 @@ async def test_invalid_item_reports_its_index_and_submits_nothing(
     finally:
         await jobs.close()
     assert isError
-    assert payload["error"]["code"] == "invalid_template"
+    assert payload["error"]["code"] == code
     assert payload["error"]["detail"]["item"] == 1
-    assert "required" in payload["error"]["detail"]
+    assert ("required" in payload["error"]["detail"]) == (code == "invalid_template")
     assert calls == []  # all-or-nothing: nothing was submitted
 
 

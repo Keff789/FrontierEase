@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from rutherford.acp.descriptors import AgentDescriptor, default_registry
 from rutherford.acp.permission import PermissionPolicy
-from rutherford.acp.session import ACPHandshakeError, ACPSession
+from rutherford.acp.session import ACPHandshakeError, ACPSession, _neutralize_stderr
 from rutherford.domain.enums import SafetyMode
 from rutherford.domain.error_codes import ErrorCode
 
@@ -47,6 +47,23 @@ def discover_local_acp() -> list[dict[str, str | bool]]:
         for descriptor in default_registry().all()
         if descriptor.id != "fast_agent"  # uvx alone cannot establish that its agent is installed.
     ]
+
+
+_MAX_START_FAILURE = 400
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _start_failure(text: str) -> dict[str, Any] | None:
+    """Why an agent did not start, in its own words: without them nobody can tell an old CPU from a lost network.
+
+    The one exception to the rule that a worker's words stay private. It has not received the package yet.
+    Credentials, mail addresses and the home directory are masked.
+    """
+    masked = _EMAIL.sub("[email]", _neutralize_stderr(text.encode("utf-8"))).replace(str(Path.home()), "~")
+    line = " ".join(masked.split())
+    if len(line) > _MAX_START_FAILURE:
+        line = line[: _MAX_START_FAILURE - 1] + "…"
+    return {"message": line} if line else None
 
 
 class _NoHostTools(PermissionPolicy):
@@ -235,7 +252,9 @@ async def run_local_acp(
                     except TimeoutError:
                         if initialization.expired():
                             record_timeout("acp", "initialization", agent.initialize_timeout_seconds)
-                            raise BackendError("initialization_timeout") from None
+                            raise BackendError(
+                                "initialization_timeout", detail=_start_failure(session.diagnostic)
+                            ) from None
                         raise
                     result = await session.prompt(prompt, timeout_s=timeout)
             except TimeoutError:
@@ -245,7 +264,10 @@ async def run_local_acp(
                     ErrorCode.AUTH_REQUIRED: "acp_auth_required",
                     ErrorCode.RESUME_FAILED: "acp_resume_failed",
                 }.get(exc.code, "acp_handshake_failed")
-                raise BackendError(handshake_error) from None
+                # The advice on signing in names a command of the library that does not exist here.
+                reason = "" if exc.code == ErrorCode.AUTH_REQUIRED else exc.message
+                prefix = f"ACP handshake with {descriptor.id} failed: "
+                raise BackendError(handshake_error, detail=_start_failure(reason.removeprefix(prefix))) from None
             finally:
                 # The runtime and service lease belong to this session until all of its teardown finishes.
                 cleanup = asyncio.create_task(_close_session(session))

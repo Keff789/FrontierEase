@@ -42,6 +42,7 @@ class BackendError(Exception):
         self.agent_version = agent_version
         # Continuable native session, set only for failures a resumed session can finish (output_limit).
         self.session_id = session_id
-        # Structured reason (tool names, categories, exit code); never provider or subprocess text.
+        # Structured reason (tool names, categories, exit code); never provider or subprocess text, except for the
+        # masked words of an ACP agent that did not start (see acp_runtime).
         self.detail = detail
         super().__init__(self.code)

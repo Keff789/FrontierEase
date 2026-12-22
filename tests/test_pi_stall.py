@@ -123,6 +123,7 @@ def test_worse_runs_stall_once_the_limit_of_non_improving_runs_is_reached() -> N
     assert reduce.stalled is None
     reduce_events(reduce, bash_event("===== 4 failed in 1s ====="))  # improvement resets the streak
     assert reduce.stalled is None
+    reduce_events(reduce, bash_event("===== 6 failed in 1s ====="))  # something new, maybe other tests: no streak
     reduce_events(reduce, bash_event("===== 4 failed in 1s ====="))  # streak 1
     assert reduce.stalled is None
     reduce_events(reduce, bash_event("===== 6 failed in 1s ====="))  # streak 2 -> stalled
@@ -133,20 +134,21 @@ def test_a_passing_run_resets_the_streak() -> None:
     reduce = PiStreamFilter(stall_test_runs=2)
     reduce_events(reduce, bash_event("===== 5 failed in 1s ====="))  # best = 5
     reduce_events(reduce, bash_event("===== 5 failed in 1s ====="))  # streak 1
-    reduce_events(reduce, bash_event("===== 2 passed in 1s ====="))  # 0 failures resets, best = 0
-    reduce_events(reduce, bash_event("===== 3 failed in 1s ====="))  # streak 1
+    reduce_events(reduce, bash_event("===== 2 passed in 1s ====="))  # 0 failures: a fresh start
+    reduce_events(reduce, bash_event("===== 5 failed in 1s ====="))
+    reduce_events(reduce, bash_event("===== 5 failed in 1s ====="))  # streak 1
     assert reduce.stalled is None
-    reduce_events(reduce, bash_event("===== 3 failed in 1s ====="))  # streak 2 -> stalled
-    assert reduce.stalled == {"reason": "no_test_progress", "best_failed": 0}
+    reduce_events(reduce, bash_event("===== 5 failed in 1s ====="))  # streak 2 -> stalled
+    assert reduce.stalled == {"reason": "no_test_progress", "best_failed": 5}
 
 
 def test_a_zero_failure_run_at_the_best_value_resets_the_streak() -> None:
     reduce = PiStreamFilter(stall_test_runs=2)
-    reduce_events(reduce, bash_event("no tests ran in 0.01s"))  # best = 0
-    reduce_events(reduce, bash_event("===== 1 failed in 1s ====="))  # streak 1
-    reduce_events(reduce, bash_event("no tests ran in 0.01s"))  # 0 failures resets
-    reduce_events(reduce, bash_event("===== 1 failed in 1s ====="))  # streak 1
-    assert reduce.stalled is None
+    for _ in range(3):
+        reduce_events(reduce, bash_event("no tests ran in 0.01s"))  # 0 failures resets
+        reduce_events(reduce, bash_event("===== 1 failed in 1s ====="))
+        reduce_events(reduce, bash_event("===== 1 failed in 1s ====="))  # streak 1
+        assert reduce.stalled is None
 
 
 def test_stall_detection_is_off_without_a_limit() -> None:

@@ -499,3 +499,88 @@ async def test_read_only_answer_is_returned_whole_and_bounded():
     jobs = JobManager(AsyncMock(return_value=long), store=JobStore())
     result = await jobs.wait((await jobs.submit(ARGS))["job_id"])
     assert len(result["summary"]) == 3000 and result["summary"].endswith("…")
+
+
+async def test_a_long_wait_shows_signs_of_life_until_the_answer(monkeypatch):
+    release = asyncio.Event()
+
+    async def execute(*_args):
+        await release.wait()
+        return {"ok": True, "result": "done"}
+
+    assert mcp_server.PROGRESS_SECONDS < 60  # the shortest limit clients have
+    monkeypatch.setattr(mcp_server, "PROGRESS_SECONDS", 0.01)
+    jobs = JobManager(execute)
+    server = mcp_server.make_server(_service(execute), jobs=jobs)
+    signs = []
+
+    async def progress(passed, total, message):
+        signs.append((passed, total, message))
+        if len(signs) == 3:
+            release.set()
+
+    try:
+        async with create_connected_server_and_client_session(server) as client:
+            async with asyncio.timeout(5):
+                answer = await client.call_tool("delegate_blocking", ARGS, progress_callback=progress)
+            assert json.loads(answer.content[0].text)["status"] == "succeeded"
+            assert len(signs) >= 3 and [item[0] for item in signs] == sorted({item[0] for item in signs})
+            assert signs[0][1:] == (None, "still working (0 min)")
+            count = len(signs)
+            await asyncio.sleep(0.05)
+            assert len(signs) == count
+    finally:
+        await jobs.close()
+
+
+async def test_signs_of_life_only_for_clients_that_ask_and_without_harm_if_they_cannot_be_sent(monkeypatch):
+    sent = []
+
+    async def refuse(_session, token, *_args, **_kwargs):
+        sent.append(token)
+        raise ConnectionError
+
+    async def execute(*_args):
+        await asyncio.sleep(0.05)
+        return {"ok": True, "result": "done"}
+
+    async def ignore(*_args):
+        pass
+
+    monkeypatch.setattr(mcp_server, "PROGRESS_SECONDS", 0.01)
+    monkeypatch.setattr("mcp.server.session.ServerSession.send_progress_notification", refuse)
+    jobs = JobManager(execute)
+    server = mcp_server.make_server(_service(execute), jobs=jobs)
+    try:
+        async with create_connected_server_and_client_session(server) as client:
+            assert not (await client.call_tool("delegate_blocking", ARGS)).isError and sent == []
+            assert not (await client.call_tool("delegate_blocking", ARGS, progress_callback=ignore)).isError
+            assert len(sent) == 1
+    finally:
+        await jobs.close()
+
+
+async def test_the_operator_limits_how_long_one_call_waits():
+    release = asyncio.Event()
+
+    async def execute(*_args):
+        await release.wait()
+        return {"ok": True, "result": "done"}
+
+    service = _service(execute)
+    service.config = AppConfig(job_wait_timeout_seconds=30, job_wait_limit_seconds=0.02)
+    jobs = JobManager.for_service(service)
+    server = mcp_server.make_server(service, jobs=jobs)
+    try:
+        async with create_connected_server_and_client_session(server) as client:
+            job_id = json.loads((await client.call_tool("delegate_async", ARGS)).content[0].text)["job_id"]
+            for wait in ({}, {"timeout_seconds": 3600}):
+                async with asyncio.timeout(5):
+                    answer = await client.call_tool("wait_jobs", {"job_ids": [job_id], **wait})
+                assert json.loads(answer.content[0].text)["wait_timed_out"] and not answer.isError
+            tools = {tool.name: tool.inputSchema["properties"] for tool in (await client.list_tools()).tools}
+        assert tools["wait_job"]["timeout_seconds"]["default"] == 0.02
+        assert tools["wait_jobs"]["timeout_seconds"] == tools["delegate_blocking"]["wait_timeout_seconds"]
+    finally:
+        await jobs.close()
+

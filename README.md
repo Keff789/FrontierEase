@@ -78,7 +78,7 @@ flowchart TD
 - Built-in templates `feature`, `module`, `tests`, `change`, `fix`, `docs`, `explore`, `spec`, `review`; operators add or replace templates with `prompt_templates`.
 - `batch` starts 1–10 packages of one template in a single `delegate_async` or `delegate_blocking` call, all-or-nothing.
 - `delegate_async`, `wait_job`, `wait_jobs`, `cancel_job` and `job_result` for asynchronous jobs; `delegate_blocking` for one blocking call.
-- `agent: "auto"` routing tiers `standard`, `strong` and `reserve`, with fallback and `fallback_chain`.
+- `agent: "auto"` routing tiers `standard`, `strong` and `reserve`, with fallback and `fallback_chain`; the next worker goes on with the files of the one before.
 - `peer_review` (experimental, off by default) adds a read-only review session after the acceptance check.
 
 **Workers**
@@ -90,6 +90,7 @@ flowchart TD
 **Safety**
 - Private workspace copies under `.frontierease-jobs/` for isolated write packages; changes apply only to files unchanged since the start.
 - Server-side acceptance checks (`verify`) with bounded output, optional repair attempt and `verification_status` telemetry.
+- Tests the caller wrote (`accept`) decide in their original version; worker tests that pass without the work are named.
 - Declared `paths` scope write packages; out-of-scope changes are reported as `outside_paths`, conflicts as `conflicts`, and deletions apply only for exactly named files.
 - Data policy: `allow_external`, `confidential` and operator-approved external agents (`external_approved`); local routes require loopback addresses.
 
@@ -167,7 +168,7 @@ Wait for the returned `job_id` with one `wait_jobs` call. The `feature` template
 | [Contributing](CONTRIBUTING.md) | Contribution workflow and project standards. |
 | [Security policy](SECURITY.md) | Security reporting and handling policy. |
 | [Coding agent instructions](AGENTS.md) | Instructions for human and AI-assisted changes. |
-| [Changelog](CHANGELOG.md) | Released user-visible changes from 0.1.0 to 0.8.1. |
+| [Changelog](CHANGELOG.md) | Released user-visible changes from 0.1.0 to 0.9.0. |
 
 ## Status
 

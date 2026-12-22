@@ -19,7 +19,7 @@ CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0 claude
 
 The per-server tool timeout covers the call. MCP_TIMEOUT controls startup separately. If setting the caller-wide tool and idle limits, use MCP_TOOL_TIMEOUT=900000 and CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT=900000 in the launching environment or merge the values into the caller's settings.json.env map. MCP server environment fields configure the child process. Avoid replacing a user settings file to add these values.
 
-With automatic backgrounding disabled, a foreground MCP call waits until completion or its caller deadline. A 600-second worker task can also wait in a resource queue, so choose a longer caller wait when needed or submit once with delegate_async and collect with wait_jobs. A caller-wait timeout leaves a healthy asynchronous job running. The [official environment reference](https://code.claude.com/docs/en/env-vars) describes current timeout and backgrounding behavior.
+With automatic backgrounding disabled, a foreground MCP call waits until completion or its caller deadline. A 600-second worker task can also wait in a resource queue, so choose a longer caller wait when needed or submit once with delegate_async and collect with wait_jobs. A caller-wait timeout leaves a healthy asynchronous job running. FrontierEase reports progress every 20 seconds, so the idle limit does not end a long wait, but the per-server timeout does: with the 900 seconds of the setup command, set `job_wait_limit_seconds: 840` in the server profile. A longer wait then returns `wait_timed_out` instead of an error. The [official environment reference](https://code.claude.com/docs/en/env-vars) describes current timeout and backgrounding behavior.
 
 Use delegate_blocking for one coherent package. Submit non-overlapping scopes independently with delegate_async, then use one blocking wait_jobs call. Return compact results, keep larger artifacts in the approved workspace and run independent verification. Configure model reasoning in the server profile. Restrict any unencrypted inference route to synthetic or explicitly non-sensitive inputs. Caller and worker usage may have different measurement scopes, and unknown subscription consumption stays unknown.
 
@@ -78,7 +78,7 @@ A write template where the worker drafts a specification file from a short brief
 
 ### Pi stall detection
 
-`AgentConfig` fields `pi_stall_test_runs` (2–50, requires `pi_shell`) and `pi_stall_seconds` (30–3600) stop a stalled worker early with error code `worker_stalled`, letting the fallback chain take over instead of waiting for the full timeout.
+`AgentConfig` fields `pi_stall_test_runs` (2–50, requires `pi_shell`) and `pi_stall_seconds` (30–3600) stop a stalled worker early with error code `worker_stalled`, letting the fallback chain take over instead of waiting for the full timeout. A shell test run counts towards `pi_stall_test_runs` only if it shows nothing new: the same tests failed before, with no more passing tests, since the last clean run. Work that passes the acceptance check is delivered even though the worker was stopped.
 
 ~~~yaml
 agents:

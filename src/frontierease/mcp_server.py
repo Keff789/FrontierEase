@@ -6,7 +6,8 @@ import re
 import time
 from importlib.metadata import version
 from pathlib import Path
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager, suppress
 from typing import Any, Callable, cast
 
 from jsonschema import Draft202012Validator
@@ -32,15 +33,18 @@ from .templates import MAX_VALUE_CHARS, PromptTemplate, describe_templates
 from .service import FeedbackArguments, IssueArguments, OperationArguments, ReviewArguments, Service
 
 MAX_BATCH = 10
+# Clients take a silent server for dead. The shortest limit in use is 60 seconds.
+PROGRESS_SECONDS = 20.0
 
 IDENTIFIER = {"type": "string", "minLength": 1, "maxLength": 128}
 PROMPT = {"type": "string", "minLength": 1, "maxLength": 65536}
 BOOL = {"type": "boolean", "default": False}
 CAPABILITIES = {"required_capabilities": REQUIREMENTS_SCHEMA, "optional_capabilities": REQUIREMENTS_SCHEMA}
 JOB_ID = {"type": "string", "pattern": "^[0-9a-f]{12}$"}
-WAIT_TIMEOUT = {"type": "number", "minimum": 0, "maximum": 86400, "default": 600}
 VERIFY_SCHEMA = {
     "type": "object",
+    "description": "Tests that fail before the start do not count, unless vars.tests or vars.accept names them. "
+    "vars.accept: test files you wrote in advance; they must pass, the worker cannot change them.",
     "properties": {
         "command": IDENTIFIER,
         "args": {
@@ -102,6 +106,8 @@ def _tool(
 
 _DELEGATION_TOOLS = {"delegate", "delegate_async", "delegate_blocking"}
 _DESCRIPTION_LIMIT = 600
+# Only the first few workers fit into that, so the ones for normal packages come first and those with a quota last.
+_LISTING_ORDER = ("standard", "strong", "off", "reserve")
 _REVIEW_ENUM_DIMENSIONS: tuple[FeedbackDimension, ...] = (
     "caller_evaluation",
     "requirement_completeness",
@@ -118,7 +124,9 @@ def _make_tools(
     *,
     routing: bool = False,
     templates: Mapping[str, PromptTemplate] | None = None,
+    wait_seconds: float = 600,
 ) -> list[Tool]:
+    wait_timeout = {"type": "number", "minimum": 0, "maximum": 86400, "default": wait_seconds}
     agent = {**IDENTIFIER, "enum": agent_ids + (["auto"] if routing else [])} if agent_ids else IDENTIFIER.copy()
     delegate_properties: dict[str, Any] = {"agent": agent, **DELEGATE_PROPERTIES}
     if agent_ids:
@@ -210,14 +218,14 @@ def _make_tools(
             "delegate_blocking",
             "Submit and block for a compact job result. Reuse request_id on the same connection. "
             "A caller-wait timeout leaves the job running.",
-            {**delegate_properties, "request_id": IDENTIFIER, "wait_timeout_seconds": WAIT_TIMEOUT},
+            {**delegate_properties, "request_id": IDENTIFIER, "wait_timeout_seconds": wait_timeout},
             delegation_required,
         ),
         _tool(
             "wait_job",
             "Block until one job and its cleanup finish or the caller-wait deadline expires. "
             "A timeout never cancels the job.",
-            {"job_id": JOB_ID, "timeout_seconds": WAIT_TIMEOUT},
+            {"job_id": JOB_ID, "timeout_seconds": wait_timeout},
             ("job_id",),
         ),
         _tool(
@@ -226,7 +234,7 @@ def _make_tools(
             "No polling. Jobs survive wait timeouts.",
             {
                 "job_ids": {"type": "array", "items": JOB_ID, "minItems": 1, "maxItems": 100, "uniqueItems": True},
-                "timeout_seconds": WAIT_TIMEOUT,
+                "timeout_seconds": wait_timeout,
             },
             ("job_ids",),
         ),
@@ -376,6 +384,37 @@ def _batch_packages(arguments: dict[str, Any]) -> list[dict[str, Any]]:
     return packages
 
 
+@asynccontextmanager
+async def _signs_of_life(server: Server[dict[str, Any], Any]) -> AsyncIterator[None]:
+    """Report progress while a call runs, if the client asked for it."""
+    try:
+        context = server.request_context
+        token = context.meta.progressToken if context.meta is not None else None
+    except LookupError:
+        token = None
+    if token is None:
+        yield
+        return
+
+    async def report() -> None:
+        started = time.monotonic()
+        while True:
+            await asyncio.sleep(PROGRESS_SECONDS)
+            passed = time.monotonic() - started
+            await context.session.send_progress_notification(
+                token, passed, message=f"still working ({passed / 60:.0f} min)", related_request_id=str(context.request_id)
+            )
+
+    reporter = asyncio.create_task(report())
+    try:
+        yield
+    finally:
+        # Nothing may follow the answer, and a client that is gone is no reason to fail.
+        reporter.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await reporter
+
+
 def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[dict[str, Any], Any]:
     server: Server[dict[str, Any], Any] = Server(
         "FrontierEase", version=version("frontierease"), instructions=INSTRUCTIONS
@@ -387,12 +426,19 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
         "list_providers": service.list_providers,
         "health_check": service.health_check,
     }
-    agents = {key: agent for key, agent in sorted(service.config.agents.items()) if agent.enabled}
+    agents = {
+        key: agent
+        for key, agent in sorted(
+            service.config.agents.items(), key=lambda item: (_LISTING_ORDER.index(item[1].routing), item[0])
+        )
+        if agent.enabled
+    }
     tools = _make_tools(
         list(agents),
         sorted(service.config.verification_commands),
         routing=any(agent.routing in ("standard", "strong") for agent in agents.values()),
         templates=getattr(service, "templates", None),
+        wait_seconds=min(service.config.job_wait_timeout_seconds, service.config.job_wait_limit_seconds),
     )
     validators = {tool.name: Draft202012Validator(tool.inputSchema) for tool in tools}
 
@@ -410,6 +456,10 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
         ]
 
     async def call_tool(name: str, arguments: dict[str, Any]) -> CallToolResult:
+        async with _signs_of_life(server):
+            return await answer(name, arguments)
+
+    async def answer(name: str, arguments: dict[str, Any]) -> CallToolResult:
         # The default SDK validation error can echo a failing prompt, field or value.
         if getattr(service, "caller", "") is None:
             try:
@@ -497,7 +547,7 @@ def make_server(service: Service, *, jobs: JobManager | None = None) -> Server[d
             result = {"ok": False, "error": {"code": exc.code}}
             if exc.code == "invalid_verification" and name in _DELEGATION_TOOLS:
                 result["error"]["verify_rules"] = service.verification_rules()
-            if exc.code == "invalid_template" and exc.detail:
+            if exc.detail:
                 result["error"]["detail"] = exc.detail
         except Exception:
             result = {"ok": False, "error": {"code": "internal_error"}}

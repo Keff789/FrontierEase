@@ -16,6 +16,8 @@ from .errors import BackendError
 
 MAX_VALUE_CHARS = 8000
 NOTES = "notes"
+# Tests the caller wrote in advance. The name has a meaning beyond the prompt: the acceptance check protects them.
+ACCEPT = "accept"
 
 
 @dataclass(frozen=True)
@@ -48,6 +50,11 @@ _COMMON = (
     "`notes` holds what the references do not say; where they disagree, `notes` wins."
 )
 
+_ACCEPT = (
+    "- `accept`, if given, names tests the caller wrote. They must pass as they are: do not change them, the "
+    "acceptance check uses the originals.\n"
+)
+
 BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
     "feature": PromptTemplate(
         summary="whole job in ONE package (all modules, tests, docs of a spec) for a worker that runs tests itself",
@@ -63,10 +70,10 @@ BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
             "pass; do not stop at the first green module.\n"
             "- Before you finish, go through every code module you created or changed and name its test file; "
             "write and run any test file that is still missing.\n"
-            "- `files`, if given, lists everything you may change (comma-separated).\n" + _COMMON
+            "- `files`, if given, lists everything you may change (comma-separated).\n" + _ACCEPT + _COMMON
         ),
         required=("spec", "tests"),
-        optional=("files",),
+        optional=("files", ACCEPT),
         path_vars=("files",),
         verify_vars=("tests",),
     ),
@@ -79,10 +86,10 @@ BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
             "- Write `tests` with the project's test framework: at least one test per rule of the spec section, "
             "including edge cases and every specified error.\n"
             "- `uses` lists files that are already implemented: import and use them as they are.\n"
-            "- Done when the tests in `tests` pass.\n" + _COMMON
+            "- Done when the tests in `tests` pass.\n" + _ACCEPT + _COMMON
         ),
         required=("module", "tests", "spec"),
-        optional=("uses",),
+        optional=("uses", ACCEPT),
         path_vars=("module", "tests"),
         verify_vars=("tests",),
     ),
@@ -107,10 +114,10 @@ BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
             "- `task` describes the change; `files` lists every file you may edit (comma-separated). `spec`, if "
             "given, is the reference for the intended behaviour.\n"
             "- Keep public interfaces that `task` does not mention. Make small targeted edits; do not reformat or "
-            "rewrite unrelated code. Update tests among `files` to match the change.\n" + _COMMON
+            "rewrite unrelated code. Update tests among `files` to match the change.\n" + _ACCEPT + _COMMON
         ),
         required=("files", "task"),
-        optional=("spec",),
+        optional=("spec", ACCEPT),
         path_vars=("files",),
     ),
     "fix": PromptTemplate(
@@ -120,10 +127,10 @@ BUILTIN_TEMPLATES: dict[str, PromptTemplate] = {
             "- `failure` is the failing command or its output; `files` lists every file you may edit "
             "(comma-separated). `spec`, if given, says which behaviour is correct.\n"
             "- Find the cause before you edit. Fix the code, not the test, unless the test contradicts the spec. "
-            "Make the smallest change that removes the cause.\n" + _COMMON
+            "Make the smallest change that removes the cause.\n" + _ACCEPT + _COMMON
         ),
         required=("files", "failure"),
-        optional=("spec",),
+        optional=("spec", ACCEPT),
         path_vars=("files",),
     ),
     "docs": PromptTemplate(
@@ -212,7 +219,7 @@ def _invalid(template: PromptTemplate | None, templates: Mapping[str, PromptTemp
     return BackendError("invalid_template", detail={"required": list(template.required), "optional": optional})
 
 
-def _split(value: str) -> list[str]:
+def split_values(value: str) -> list[str]:
     # Callers separate file lists with commas, spaces or newlines.
     return [part for part in re.split(r"[,\s]+", value) if part]
 
@@ -242,12 +249,12 @@ def apply_template(arguments: Mapping[str, Any], templates: Mapping[str, PromptT
     elif result.get("write"):
         raise _invalid(template, templates)
     if result.get("write") and template.path_vars and result.get("paths") is None:
-        paths = [path for key in template.path_vars if key in values for path in _split(values[key])]
+        paths = [path for key in template.path_vars if key in values for path in split_values(values[key])]
         if paths:
             result["paths"] = paths
     verify = result.get("verify")
     if isinstance(verify, Mapping) and template.verify_vars and not verify.get("args"):
-        args = [item for key in template.verify_vars if key in values for item in _split(values[key])]
+        args = [item for key in template.verify_vars if key in values for item in split_values(values[key])]
         if args:
             result["verify"] = {**verify, "args": args}
     return result

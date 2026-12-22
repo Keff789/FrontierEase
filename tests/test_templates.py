@@ -151,7 +151,7 @@ def test_tool_schema_offers_templates_instead_of_a_prompt() -> None:
         validator = Draft202012Validator(schema)
         base = {"agent": "worker", "workspace": "/w"}
         assert schema["properties"]["template"]["enum"] == list(templates)
-        assert "module(module,tests,spec;uses,notes)" in schema["properties"]["template"]["description"]
+        assert "module(module,tests,spec;uses,accept,notes)" in schema["properties"]["template"]["description"]
         assert validator.is_valid({**base, "template": "module", "vars": MODULE_VARS})
         assert validator.is_valid({**base, "prompt": "p"})
         assert not validator.is_valid(base)

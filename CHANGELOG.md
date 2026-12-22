@@ -4,6 +4,24 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
+- New optional template variable `accept` (`feature`, `module`, `change`, `fix`): tests the caller wrote in advance. The worker sees them but cannot bend them: FrontierEase puts the originals back before every check and runs them on their own. `verification.accept` holds the result, `accept_restored` names files the worker had changed, and work that does not pass them is not applied.
+- Tests that need no work are recognised: after a passing check, the tests a package names in `tests` also run on the old code. If all of them pass there as well, the status is `inconclusive` instead of `passed`; `pass_without_changes` names them. The work is still applied, but no longer counts as proven. Needs pytest and a private copy.
+- Pytest checks run once before the worker starts, limited to the tests that exist and are not the package's own (at most 120 s; nothing extra when the check covers only its own tests). The worker is told what already fails. The result names such failures as `known_failures`, apart from `new_failures`. If the package names the tests it has to make pass (template variable `tests`) and works in a private copy, known failures in other tests no longer fail the check.
+- Work of a worker that was stopped (`task_timeout`, `inactivity_timeout`, `worker_stalled`) is checked as well. If the acceptance check passes, would not pass without the work, and every declared file exists, the package succeeds and is applied; `verification.worker_stopped` names the reason. Before, finished work was thrown away when the deadline hit. A check that passes either way says nothing about a worker that never reported: the error stays with the status `inconclusive`.
+- Stall detection compares like with like: a shell test run counts as standstill only if the same tests failed before, with no more passing tests, since the last clean run. Before, failure counts of different test selections were compared, so a worker that ran the whole suite after its own tests had passed could be stopped by mistake. Known failures do not count.
+- Work that failed its check is no longer out of reach for whoever goes on with it: a call with the `session_handle` of that run, or the fallback worker, finds the files from before at the same path, on top of the workspace as it is by then. Before, both started without them, although the prompt spoke of them. Files that someone else changed in the meantime keep their version; the worker is told which ones.
+- Signs of life: while a call runs, clients that ask for progress hear from the server every 20 seconds, so a long wait is not mistaken for a dead server (Claude Code gives up after 30 silent minutes).
+- New profile option `job_wait_limit_seconds`: the longest one call waits, whatever the caller asks for. Below the client's own limit for a tool call, a long wait ends with `wait_timed_out` instead of an error. The tool schema names the configured default instead of always 600.
+- The delegation tools list the workers by `routing` (`standard`, `strong`, `off`, `reserve`) instead of alphabetically. Only a few hints fit into the description, and the workers meant for normal packages could be missing.
+- The shell of a pi worker uses the workspace's own `.venv` first, so `python -m pytest` finds the project's packages. Before, the worker had to search for that environment.
+- An ACP agent that does not start says why: `error.detail.message` holds its own words, masked and at most 400 characters. `fallback_chain` names the reason of every failed attempt.
+- Agents that never started (not signed in, connection failed, profile in use) no longer use up one of the two fallbacks, as already with an exhausted allowance.
+- Fixed: the reason of a failed worker (`error.detail`, promised since 0.5.1) and the session of a reply cut at the output limit were lost, so the caller saw only a code and the automatic continuation never ran.
+- Fixed: `invalid_paths` and other errors of one `batch` item now name the item, not only `invalid_template`.
+- Fixed: job results list `deletions_not_applied`; before, the caller saw the file as deleted although it was still there.
+
 ## [0.8.1] - 2026-12-15
 
 - The `feature` template ends with a check that every created or changed code module has a test file; missing test files are written and run before the worker finishes. In the XL benchmark (one `feature` package to a pi worker with a shell) two of four runs had missed test files before; three runs with the check all passed the acceptance check.

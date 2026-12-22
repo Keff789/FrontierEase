@@ -510,6 +510,7 @@ async def _run_agent(
     endpoint: ResolvedEndpoint | None = None,
     resume_session_id: str | None = None,
     opencode_data_directory: Path | None = None,
+    known_failures: frozenset[str] = frozenset(),
 ) -> AgentResult:
     """Execute a supported agent; routing/consent/concurrency belong to service."""
     if len(prompt.encode("utf-8")) > MAX_PROMPT_BYTES:
@@ -697,8 +698,10 @@ async def _run_agent(
             if any(not path.is_dir() or path == Path("/") for path in tool_paths):
                 raise BackendError("backend_unavailable")
             if agent.pi_shell:
-                # The shell sees no credential (the relay adds it outside) and only these extra tools.
-                env["PATH"] = ":".join([str(path / "bin") for path in tool_paths if (path / "bin").is_dir()] + [SAFE_PATH])
+                # The shell sees no credential (the relay adds it outside) and only these extra tools. The project's
+                # own environment comes first: only there `python -m pytest` finds the packages of the project.
+                tools = [workspace / ".venv", *tool_paths]
+                env["PATH"] = ":".join([str(path / "bin") for path in tools if (path / "bin").is_dir()] + [SAFE_PATH])
             wrapper = _bwrap_command(executable, workspace, runtime, write, read_only=(package, *tool_paths))
             if opencode_data_directory is not None:
                 opencode_data_directory = _opencode_state_directory(opencode_data_directory, workspace)
@@ -738,7 +741,7 @@ async def _run_agent(
             raise BackendError("backend_unavailable")
         # pi tracks its tool calls in the stream filter, not in a protocol the capture parses; hand the
         # filter's recent calls to observe_cli so timeouts and cancellations still report them.
-        pi_filter = PiStreamFilter(agent.pi_stall_test_runs) if agent.backend == "pi" else None
+        pi_filter = PiStreamFilter(agent.pi_stall_test_runs, known_failures) if agent.backend == "pi" else None
         with observe_cli(
             agent.backend,
             "agent",
@@ -1051,6 +1054,7 @@ async def run_agent(
     endpoint: ResolvedEndpoint | None = None,
     resume_session_id: str | None = None,
     opencode_data_directory: Path | None = None,
+    known_failures: frozenset[str] = frozenset(),
 ) -> AgentResult:
     """Apply one total deadline, including startup, probes, and model work."""
     if any(
@@ -1061,25 +1065,15 @@ async def run_agent(
     if not math.isfinite(timeout) or timeout <= 0:
         raise BackendError("timeout")
     started = time.monotonic()
+    options: dict[str, Any] = {}
+    if opencode_data_directory is not None:
+        options["opencode_data_directory"] = opencode_data_directory
+    if resume_session_id is not None:
+        options["resume_session_id"] = resume_session_id
+    if known_failures:
+        options["known_failures"] = known_failures
     try:
-        if opencode_data_directory is not None:
-            run = _run_agent(
-                agent,
-                prompt,
-                workspace,
-                write,
-                model,
-                timeout,
-                endpoint,
-                resume_session_id=resume_session_id,
-                opencode_data_directory=opencode_data_directory,
-            )
-        elif resume_session_id is None:
-            run = _run_agent(agent, prompt, workspace, write, model, timeout, endpoint)
-        else:
-            run = _run_agent(
-                agent, prompt, workspace, write, model, timeout, endpoint, resume_session_id=resume_session_id
-            )
+        run = _run_agent(agent, prompt, workspace, write, model, timeout, endpoint, **options)
         # ACP owns its execution deadline and releases its session after complete teardown.
         if agent.backend == "acp":
             result = await run
@@ -1094,6 +1088,8 @@ async def run_agent(
             metrics=replace(exc.metrics or TaskMetrics(), backend_roundtrip_ms=(time.monotonic() - started) * 1000),
             failure_source=exc.failure_source,
             agent_version=exc.agent_version,
+            session_id=exc.session_id,
+            detail=exc.detail,
         ) from None
     return AgentResult(
         result.text,

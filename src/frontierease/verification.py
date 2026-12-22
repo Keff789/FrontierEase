@@ -9,17 +9,22 @@ import sys
 import tempfile
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from . import cli
+from . import cli, pytest_output
 from .config import AgentConfig, AppConfig, VerificationCommand
 from .errors import BackendError
 
 MAX_OUTPUT_TAIL_LINES = 20
 _MAX_VERIFY_ARGS = 32
 _MAX_VERIFY_ARG_LEN = 256
+# The check before the work is a help, not a gate: it may not hold up the worker for long.
+BASELINE_SECONDS = 120.0
+MAX_REPORTED_FAILURES = 10
+# pytest-cov also exits with 1 when only the coverage is too low; its message starts like this.
+_COVERAGE_FAILURE = re.compile(r"^(?:FAIL|ERROR:?) .*coverage", re.IGNORECASE | re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -32,11 +37,18 @@ class VerifyRequest:
     repair_attempts: int
 
 
+@dataclass(frozen=True)
+class Baseline:
+    """Tests of the acceptance check that failed before the worker started."""
+
+    failed: frozenset[str] = frozenset()
+    # The part of them that is not the worker's job: the check passes although they still fail.
+    excused: frozenset[str] = frozenset()
+
+
 def supports_session_continuation(agent: AgentConfig) -> bool:
     """Return whether the configured agent can continue a session for repair."""
-    return agent.native_continuation or (
-        agent.backend == "acp" and agent.acp_session_continuation
-    )
+    return agent.native_continuation or (agent.backend == "acp" and agent.acp_session_continuation)
 
 
 def validate_verification(
@@ -142,12 +154,105 @@ def _verification_env(command: VerificationCommand) -> dict[str, str]:
     return env
 
 
-async def run_verification(request: VerifyRequest, workspace: Path) -> dict[str, Any]:
-    """Execute one validated verification command inside the workspace without a shell."""
+def covers(target: str, test: str) -> bool:
+    """Whether a test file, directory or test ID contains the named test."""
+    target = target.removeprefix("./").rstrip("/")
+    return test == target or test.startswith((target + "::", target + "/", target + "["))
+
+
+def names_tests(value: str) -> bool:
+    """Whether a value clearly names test files, directories or test IDs instead of describing them."""
+    return "/" in value or "::" in value or value.endswith(".py")
+
+
+def uses_pytest(request: VerifyRequest) -> bool:
+    """Whether the check is a pytest run, whose files and failures have a known form."""
+    # Of a path only the last part counts: a linter from an environment called `pytest-venv` is not pytest.
+    return any("pytest" in (part if " " in part else part.rsplit("/", 1)[-1]) for part in request.command.argv)
+
+
+def quick(request: VerifyRequest) -> VerifyRequest:
+    """The same check with little time, for runs that only add information."""
+    seconds = min(request.command.timeout_seconds, BASELINE_SECONDS)
+    return replace(request, command=request.command.model_copy(update={"timeout_seconds": seconds}))
+
+
+def alone(request: VerifyRequest, tests: tuple[str, ...]) -> VerifyRequest | None:
+    """The command of the check for these tests only; None if it does not take them as arguments."""
+    pattern = re.compile(request.command.arg_pattern)
+    usable = request.command.allow_args and 0 < len(tests) <= _MAX_VERIFY_ARGS and all(
+        len(name) <= _MAX_VERIFY_ARG_LEN and not name.startswith("-") and pattern.fullmatch(name) for name in tests
+    )
+    return replace(request, args=tests) if usable else None
+
+
+def absent_files(request: VerifyRequest, workspace: Path) -> list[str]:
+    """Files the check names that do not exist (yet): as long as they are missing it cannot pass."""
+    named = [item.split("::", 1)[0] for item in request.args if names_tests(item)]
+    return [name for name in named if not (workspace / name).exists()]
+
+
+def baseline_request(request: VerifyRequest, workspace: Path, targets: tuple[str, ...]) -> VerifyRequest | None:
+    """The part of the check that can already run before the work; None when it would say nothing.
+
+    Only pytest names its failures in a known form. `targets` are the tests the package has to make pass: they may
+    fail or not even exist before, so they are left out.
+    """
+    if not uses_pytest(request):
+        return None
+    absent = absent_files(request, workspace)
+    args: list[str] = []
+    left_out = remaining = False
+    for item in request.args:
+        if item.startswith("-") or not names_tests(item) and not (workspace / item).exists():
+            args.append(item)
+        elif item.split("::", 1)[0] in absent or any(covers(target, item) for target in targets):
+            left_out = True
+        else:
+            args.append(item)
+            remaining = True
+    if left_out and not remaining:
+        return None
+    return replace(quick(request), args=tuple(args))
+
+
+async def failing_before(request: VerifyRequest, workspace: Path) -> frozenset[str]:
+    """Names of the tests that already fail; empty when none do or the output does not name them all."""
+    exit_code, output, _ = await _run_command(request, workspace)
+    return (pytest_output.failed_tests(output) or frozenset()) if exit_code else frozenset()
+
+
+async def run_verification(request: VerifyRequest, workspace: Path, baseline: Baseline = Baseline()) -> dict[str, Any]:
+    """Run the acceptance check. Failures of the baseline are reported separately and, if excused, do not fail it."""
+    started = time.perf_counter()
+    exit_code, output, status = await _run_command(request, workspace)
+    report: dict[str, Any] = {
+        "status": status,
+        "command": request.command_id,
+        "exit_code": exit_code,
+        "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+        "output_tail": tail_output(output, request.command.max_output_bytes),
+    }
+    # Exit code 1 means that all tests ran and some failed; anything else may hide tests that never ran.
+    failed = pytest_output.failed_tests(output) if baseline.failed and exit_code == 1 else None
+    if failed:
+        # By name: only the caller can tell an old failure from a test it wrote for this very package.
+        for field, names in (("known_failures", failed & baseline.failed), ("new_failures", failed - baseline.failed)):
+            if names:
+                report[field] = [name[:200] for name in sorted(names)[:MAX_REPORTED_FAILURES]]
+            if len(names) > MAX_REPORTED_FAILURES:
+                report[field + "_total"] = len(names)
+        if failed <= baseline.excused and not _COVERAGE_FAILURE.search(output):
+            report["status"] = "passed"
+            report["output_tail"] = tail_output(output, request.command.max_output_bytes, max_lines=1)
+    return report
+
+
+async def _run_command(request: VerifyRequest, workspace: Path) -> tuple[int | None, str, str]:
+    """Execute one validated verification command inside the workspace without a shell: exit code, output, status."""
     command = request.command
     full_argv = [*command.argv, *request.args]
     env = _verification_env(command)
-    started = time.perf_counter()
     use_bwrap = sys.platform == "linux" and shutil.which("bwrap", path=cli.SAFE_PATH) is not None
 
     try:
@@ -170,22 +275,6 @@ async def run_verification(request: VerifyRequest, workspace: Path) -> dict[str,
                 timeout=command.timeout_seconds,
             )
     except BackendError as exc:
-        duration_ms = round((time.perf_counter() - started) * 1000, 3)
-        status = "timed_out" if exc.code == "timeout" else "error"
-        return {
-            "status": status,
-            "command": request.command_id,
-            "exit_code": None,
-            "duration_ms": duration_ms,
-            "output_tail": "",
-        }
-
-    duration_ms = round((time.perf_counter() - started) * 1000, 3)
-    combined = "\n".join(part for part in (stdout.rstrip("\n"), stderr.rstrip("\n")) if part)
-    return {
-        "status": "passed" if exit_code == 0 else "failed",
-        "command": request.command_id,
-        "exit_code": exit_code,
-        "duration_ms": duration_ms,
-        "output_tail": tail_output(combined, command.max_output_bytes),
-    }
+        return None, "", "timed_out" if exc.code == "timeout" else "error"
+    output = "\n".join(part for part in (stdout.rstrip("\n"), stderr.rstrip("\n")) if part)
+    return exit_code, output, "passed" if exit_code == 0 else "failed"

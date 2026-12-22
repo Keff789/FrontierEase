@@ -7,6 +7,7 @@ timeout_seconds: 120
 # For long development jobs, select timeout_profile: development and omit
 # explicit timeout_seconds values to use the 600-second profile defaults.
 # job_wait_timeout_seconds: 600
+# job_wait_limit_seconds: 840 # below the client's own limit for one tool call
 # job_queue_timeout_seconds: 600
 # job_cleanup_timeout_seconds: 10
 

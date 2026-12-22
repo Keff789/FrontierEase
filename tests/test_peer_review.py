@@ -99,7 +99,7 @@ def _install_verification(monkeypatch: pytest.MonkeyPatch, statuses: list[str]) 
     """Replace the sandboxed check execution with scripted results (this machine may lack user namespaces)."""
     seen: list[str] = []
 
-    async def fake_run_verification(request: Any, _workspace: Path) -> dict[str, Any]:
+    async def fake_run_verification(request: Any, *_: Any) -> dict[str, Any]:
         status = statuses[min(len(seen), len(statuses) - 1)]
         seen.append(status)
         return {
@@ -110,7 +110,7 @@ def _install_verification(monkeypatch: pytest.MonkeyPatch, statuses: list[str]) 
             "output_tail": "",
         }
 
-    monkeypatch.setattr("frontierease.service.run_verification", fake_run_verification)
+    monkeypatch.setattr("frontierease.acceptance.run_verification", fake_run_verification)
     return seen
 
 

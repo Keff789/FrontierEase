@@ -160,7 +160,8 @@ async def test_failed_native_tool_keeps_safe_usage_version_and_classification(tm
         "delegate", {"agent": "review", "prompt": "synthetic-private-prompt", "workspace": str(tmp_path)}
     )
     assert response["ok"] is False
-    assert response["error"] == {"code": "cli_failed", "source": "tool_event"}
+    detail = {"tool_error_categories": ["other"]}  # a category, never the tool's own error text
+    assert response["error"] == {"code": "cli_failed", "source": "tool_event", "detail": detail}
     assert response["agent_version"] == "1.2.21"
     assert response["metrics"]["input_tokens"] == 9
     assert response["metrics"]["output_tokens"] == (4 if invalid_output is None else None)

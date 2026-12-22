@@ -30,6 +30,8 @@ def runtime(tmp_path, monkeypatch):
     calls = SimpleNamespace(descriptor=None, closed=False, prompt_started=False, initialized=False)
 
     class Session:
+        diagnostic = "waiting for proxy.example:443"
+
         def __init__(self, descriptor, **kwargs):
             calls.descriptor = descriptor
 
@@ -78,8 +80,9 @@ async def test_acp_initialization_deadline_is_separate_from_execution(runtime):
         await asyncio.Event().wait()
 
     calls.open = stalled
-    with capture_timeouts() as capture, pytest.raises(BackendError, match="initialization_timeout"):
+    with capture_timeouts() as capture, pytest.raises(BackendError, match="initialization_timeout") as failure:
         await acp_runtime.run_local_acp(agent, model, "fixture", workspace, False, 2)
+    assert failure.value.detail == {"message": "waiting for proxy.example:443"}
     assert calls.closed
     assert not calls.prompt_started
     assert len(capture.events) == 1

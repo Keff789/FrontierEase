@@ -636,6 +636,11 @@ class ACPSession:
         """The https links the agent has printed so far during a sign-in, oldest first. Agent-authored text."""
         return list(self._signin_urls)
 
+    @property
+    def diagnostic(self) -> str:
+        """What the agent has printed on stderr so far, sanitized and capped; ``""`` when there is none."""
+        return _sanitize_stderr(bytes(self._stderr_buffer))
+
     def _stderr_detail(self) -> str:
         """The captured stderr as a fenced clause to append to a failure message, or ``""`` when there is none.
 
@@ -647,7 +652,7 @@ class ACPSession:
         The text is agent-authored, so it is sanitized and fenced -- the label is what tells a reader (or a
         model) where Rutherford's own words stop.
         """
-        detail = _sanitize_stderr(bytes(self._stderr_buffer))
+        detail = self.diagnostic
         if not detail:
             return ""
         suffix = " [truncated]" if self._stderr_truncated and "[truncated]" not in detail else ""

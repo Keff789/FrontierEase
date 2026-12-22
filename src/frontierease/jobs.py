@@ -88,6 +88,7 @@ class JobManager:
         *,
         store: JobStore | None = None,
         wait_timeout_seconds: float = 600.0,
+        wait_limit_seconds: float = _MAX_WAIT_SECONDS,
         cleanup_timeout_seconds: float = 10.0,
         queue_timeout_seconds: float = 600.0,
         use_shared_scheduler: bool = False,
@@ -96,6 +97,7 @@ class JobManager:
         self.store = store if store is not None else JobStore()
         self._execute = execute
         self._wait_timeout = wait_timeout_seconds
+        self._wait_limit = wait_limit_seconds
         self._cleanup_timeout = cleanup_timeout_seconds
         self._queue_timeout = queue_timeout_seconds
         self._use_shared_scheduler = use_shared_scheduler
@@ -114,6 +116,7 @@ class JobManager:
             queue_timeout_seconds=config.job_queue_timeout_seconds,
             use_shared_scheduler=config.shared_scheduling is not None,
             wait_timeout_seconds=config.job_wait_timeout_seconds,
+            wait_limit_seconds=config.job_wait_limit_seconds,
             cleanup_timeout_seconds=config.job_cleanup_timeout_seconds,
         )
 
@@ -195,6 +198,7 @@ class JobManager:
             raise BackendError("invalid_arguments")
         if not job_ids or len(job_ids) > 100 or len(set(job_ids)) != len(job_ids):
             raise BackendError("invalid_arguments")
+        timeout = min(timeout, self._wait_limit)
         records = [await self._get(job_id) for job_id in job_ids]
         tasks = {record.task for record in records if record.task is not None}
         pending: set[asyncio.Task[None]] = set()
@@ -315,9 +319,11 @@ class JobManager:
         if isinstance(isolation, dict):
             # Compact: how many files reached the workspace, plus anything the caller must look at.
             compact: dict[str, Any] = {"applied": len(isolation.get("applied") or [])}
-            for key in ("conflicts", "skipped"):
+            for key in ("conflicts", "skipped", "deletions_not_applied"):
                 if isolation.get(key):
                     compact[key] = isolation[key][:MAX_ISOLATION_PATHS]
+            if isolation.get("deletions_not_applied_total"):
+                compact["deletions_not_applied_total"] = isolation["deletions_not_applied_total"]
             if isolation.get("kept"):
                 compact["kept"] = isolation["kept"]
             result["isolation"] = compact

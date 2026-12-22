@@ -9,7 +9,7 @@ import shutil
 import stat
 import tempfile
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
@@ -39,6 +39,15 @@ class IsolatedCopy:
 
     workspace: Path
     path: Path
+
+
+@dataclass(frozen=True)
+class EarlierWork:
+    """An earlier private copy and those of its changes that did not reach the workspace."""
+
+    copy: IsolatedCopy
+    changes: tuple[FileChange, ...] = ()
+    base_hashes: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -98,6 +107,36 @@ def _target_path(workspace: Path, path: str) -> Path | None:
         if current.is_symlink():
             return None
     return target
+
+
+def read_original(workspace: Path, path: str) -> tuple[bytes, int] | None:
+    """Content and mode of a regular file inside the workspace; None for anything else, links included."""
+    target = _target_path(workspace, path)
+    try:
+        if target is not None and target.is_file():
+            return target.read_bytes(), stat.S_IMODE(target.stat().st_mode)
+    except OSError:
+        pass
+    return None
+
+
+def restore_original(workspace: Path, path: str, original: tuple[bytes, int]) -> bool | None:
+    """Put a file back in place of whatever is there; whether that was needed, None if a link leads elsewhere."""
+    if read_original(workspace, path) == original:
+        return False
+    parts = _safe_parts(path)
+    folder = workspace.joinpath(*parts[:-1]) if parts else workspace
+    if not parts or folder.resolve(strict=False) != folder:
+        return None
+    target = folder / parts[-1]
+    if target.is_dir() and not target.is_symlink():
+        shutil.rmtree(target)
+    else:
+        target.unlink(missing_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(original[0])
+    os.chmod(target, original[1])
+    return True
 
 
 def _copy_tree(src: Path, dst: Path, counters: list[int], max_files: int, max_bytes: int) -> None:
@@ -236,6 +275,44 @@ def apply_changes(
         skipped=tuple(skipped),
         deletions_not_applied=tuple(deletions_not_applied),
     )
+
+
+def _same_content(first: Path, second: Path) -> bool:
+    try:
+        return _current_hash(first) == _current_hash(second)
+    except OSError:
+        return False
+
+
+def continue_copy(workspace: Path, job_id: str, earlier: EarlierWork) -> tuple[IsolatedCopy, tuple[str, ...]]:
+    """Copy the workspace as it is now and put the earlier work on top, at the path where it was before.
+
+    A file that someone else changed in the meantime keeps their version. Returns the copy and the files whose
+    earlier version is gone.
+    """
+    copy = create_copy(workspace, job_id)
+    old, new = earlier.copy.path, copy.path
+    exists = old.is_dir()
+    if exists:
+        apply_changes(
+            IsolatedCopy(workspace=new, path=old),
+            earlier.changes,
+            earlier.base_hashes,
+            deletion_allowed=lambda _: True,
+        )
+    lost = tuple(
+        change.path
+        for change in earlier.changes
+        if not exists or not _same_content(old / change.path, new / change.path)
+    )
+    try:
+        if exists:
+            shutil.rmtree(old)
+        # A conversation is full of absolute paths; they stay valid.
+        new.rename(old)
+    except OSError:
+        return copy, lost
+    return IsolatedCopy(workspace=copy.workspace, path=old), lost
 
 
 def remove_copy(copy: IsolatedCopy) -> None:
