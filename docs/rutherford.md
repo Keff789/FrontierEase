@@ -87,7 +87,7 @@ Observed on the reference DeepSeek deployment (OpenCode 1.2.21, about 23 output 
 
 ## Server-side acceptance checks (`verification_commands`)
 
-`AppConfig.verification_commands` lets the operator define named acceptance checks (for example test suites or linters) that `delegate`, `delegate_async`, and `delegate_blocking` can run via `verify: {"command": "<id>", ...}` inside the same workspace lease after a successful worker turn:
+`AppConfig.verification_commands` lets the operator define named acceptance checks (for example test suites or linters) that `delegate`, `delegate_async`, and `delegate_blocking` can run via `verify: {"command": "<id>", ...}` inside the same workspace lease once the worker is done:
 
 - **Operator-controlled commands only**: Callers select a configured command ID and never supply shell strings or arbitrary executables. Each command uses an absolute `argv[0]`, no shell, a reduced environment (`cli.SAFE_PATH` plus explicit `allow_env` names), its own process group killed on timeout, and `bwrap` network/filesystem isolation (workspace writable only) when Linux bubblewrap is available.
 - **Sandbox scope**: inside `bwrap` the check sees `/usr`, the system library directories, the executable file itself and the workspace, without network. Point `argv[0]` at an interpreter inside the workspace (for example its `.venv`) or under `/usr`; a virtual environment elsewhere is not visible. Without bubblewrap the check runs unsandboxed with the reduced environment.
