@@ -4,6 +4,30 @@ All notable user-visible changes will be documented here. Releases follow Semant
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
+- After a failed acceptance check the worker that did the work now gets one turn to fix it, before `agent: "auto"` or a `fallback_agent` hands the package to somebody else and before it returns to the caller. It keeps its session, so it does not have to read everything again. `verify.repair_attempts` is `1` by default; `0` restores the old behaviour. It needs a worker that can continue its session, and a write package.
+- Both turns share the time limit of the worker. Before, a repair on request got the full limit again.
+- The delegation instructions for clients no longer ask the caller to send a failed check back to the worker, because that has happened by then. Run `setup_claude.py` or `setup_codex.py` with `--instructions` again to update yours.
+- A repair turn that breaks off (time limit, stall, used-up allowance) no longer hides the result of the first turn: the package returns with its failed check, `verification.repair_error` names the reason, and the usage of both turns counts. If the files pass by then, the work is delivered like that of any stopped worker.
+- `repair_attempts: 1` is no longer refused (`invalid_verification`) for a worker that cannot continue its session. With `agent: "auto"`, one such worker in the pool was enough to refuse the package.
+- The repair turn is told that its own tests may be the problem: a test that is wrong or cannot pass in the sandbox should be rewritten, not weakened. Before, it was only told not to touch the check.
+- Pytest checks say what became of the tests: `verification.tests` holds the numbers (`passed`, `failed`, `skipped`, `xfailed`), whatever the verbosity of the command, and `skip_reasons` up to five reasons with their file. Before, a check that skipped most of its tests just said `passed`.
+- Skipped tests no longer prove anything: if no test passed, or all tests a package names in `tests` were skipped, the status is `inconclusive` instead of `passed`. The same goes for files that skip themselves as a whole (exit code 5), which failed the check before. `all_skipped` names tests that never ran, also a single file among others. The caller's `accept` tests have to run as well; if they pass and failed before the start, they settle it.
+- `verification.tests_lost_in_repair` says how many fewer tests ran after the repair turn than before it.
+- Pytest checks run with `PYTEST_ADDOPTS=--color=no -rsfE`. It changes only what pytest prints; options of the command win.
+- The `review` template asks for the words of the spec that each defect violates, and for the number of defects beyond the 15 it names. `peer_review.defects_left_out` counts those the worker did not hear of. Answers of read-only packages (`explore`, `review`) are returned up to 6000 characters instead of 3000; a longer one ends with a whole line and says how much is missing.
+- Fixed: a check could pass thanks to changes that were not delivered, because the worker had made them outside `paths` or had deleted a file that `paths` does not name. It is now repeated without them. If it needs them, the package returns at once as `failed`, nothing is applied, and `verification.passes_only_with` names them. To accept them, repeat the call with its `session_handle` and these files added. A new test file named in `tests` belongs to the package, even if `files` does not list it.
+- Fixed: in a project where tests fail for other reasons, no package continued with a `session_handle` could pass its check, because only the first call excused those failures. The session now keeps them. What fails since its first turn still counts.
+- Fixed: tests of the worker could rewrite the caller's `accept` tests while the check ran, just before those ran themselves. Wrong work could pass that way.
+- Fixed: `accept_restored` named only tests that the last turn had changed, so a repair turn could hide what the first one did. It covers all turns now, and the repair turn is told that its changes to the caller's tests were undone.
+- Work of a worker whose reply was cut at the output limit (`output_limit`) is checked and delivered under the same conditions as that of other stopped workers.
+- Fixed: the automatic continuation of a cut reply got the full time limit again, and if it failed as well, the usage of the first part was missing from the metrics. The worker is now told that its unfinished thoughts are lost and that it should think in shorter steps.
+- Fixed: work from a private copy was applied although its check had run into the time limit, for example because the code hangs, or could not run at all. It now stays in the kept copy. After a time limit the worker gets its repair turn, and `agent: "auto"` hands the package over, as after a failed check.
+- Fixed: what a check had printed before it ran into its time limit was lost. `verification.output_tail` now shows how far it came, to the caller and to the worker that has to find the place. A check stopped for too much output (2 MiB, for example an endless loop that prints) counts as failed, no longer as a check that could not run.
+- Fixed: with `peer_review`, a fix turn that broke off lost a package that had already passed its check. The check now decides again.
+- Fixed: a stopped worker could count as finished without proof: because of tests that the check did not run (if the caller named others in `verify.args`), because it had deleted the failing test, because of a test file without tests, or because the check takes longer than the two minutes that the comparison with the old code gets.
+
 ## [0.9.0] - 2026-12-22
 
 - New optional template variable `accept` (`feature`, `module`, `change`, `fix`): tests the caller wrote in advance. The worker sees them but cannot bend them: FrontierEase puts the originals back before every check and runs them on their own. `verification.accept` holds the result, `accept_restored` names files the worker had changed, and work that does not pass them is not applied.

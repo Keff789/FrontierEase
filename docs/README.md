@@ -27,6 +27,6 @@
 - [Continuous integration and release gates](ci.md): CI checks, fault and observability tests, branch policy and releases.
 - [Licensing and source provenance](source-provenance.md): Apache-2.0 and MIT terms, upstream attribution and contribution clearance.
 - [Bootstrap implementation](bootstrap.md): foundation-first setup sequence and integration constraints.
-- [Changelog](../CHANGELOG.md): released user-visible changes from 0.1.0 to 0.9.0.
+- [Changelog](../CHANGELOG.md): released user-visible changes from 0.1.0 to 0.10.0.
 - [Contributing](../CONTRIBUTING.md): contribution workflow and standards.
 - [Security policy](../SECURITY.md): security reporting and handling policy.

@@ -11,9 +11,10 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from . import cli, pytest_output
+from .cli_diagnostics import CLIStreamCapture
 from .config import AgentConfig, AppConfig, VerificationCommand
 from .errors import BackendError
 
@@ -23,8 +24,14 @@ _MAX_VERIFY_ARG_LEN = 256
 # The check before the work is a help, not a gate: it may not hold up the worker for long.
 BASELINE_SECONDS = 120.0
 MAX_REPORTED_FAILURES = 10
+MAX_SKIP_REASONS = 5
+# What pytest returns if it finds no tests, or only files that are skipped as a whole.
+NO_TESTS = 5
 # pytest-cov also exits with 1 when only the coverage is too low; its message starts like this.
 _COVERAGE_FAILURE = re.compile(r"^(?:FAIL|ERROR:?) .*coverage", re.IGNORECASE | re.MULTILINE)
+# Changes only what pytest prints: why tests were skipped, then the failures, in plain text. The options of the
+# command come later and win.
+_PYTEST_OUTPUT = "--color=no -rsfE"
 
 
 @dataclass(frozen=True)
@@ -47,16 +54,11 @@ class Baseline:
 
 
 def supports_session_continuation(agent: AgentConfig) -> bool:
-    """Return whether the configured agent can continue a session for repair."""
+    """Return whether the configured agent can continue a session."""
     return agent.native_continuation or (agent.backend == "acp" and agent.acp_session_continuation)
 
 
-def validate_verification(
-    raw: Any,
-    config: AppConfig,
-    workspace: Path,
-    agent: AgentConfig,
-) -> VerifyRequest:
+def validate_verification(raw: Any, config: AppConfig, workspace: Path) -> VerifyRequest:
     """Validate caller-supplied verify arguments before starting any worker."""
     if not isinstance(raw, Mapping):
         raise BackendError("invalid_verification")
@@ -103,10 +105,8 @@ def validate_verification(
             raise BackendError("invalid_verification")
         validated_args.append(item)
 
-    repair_attempts = raw.get("repair_attempts", 0)
+    repair_attempts = raw.get("repair_attempts", 1)
     if isinstance(repair_attempts, bool) or repair_attempts not in (0, 1):
-        raise BackendError("invalid_verification")
-    if repair_attempts == 1 and not supports_session_continuation(agent):
         raise BackendError("invalid_verification")
 
     return VerifyRequest(
@@ -129,16 +129,26 @@ def tail_output(text: str, max_bytes: int, max_lines: int = MAX_OUTPUT_TAIL_LINE
     return encoded[-max_bytes:].decode("utf-8", errors="ignore")
 
 
-def build_repair_prompt(command_id: str, output_tail: str) -> str:
+def build_repair_prompt(request: VerifyRequest, report: Mapping[str, Any]) -> str:
     """Build the fixed, deterministic repair prompt for a failed acceptance check."""
+    printed = report["output_tail"]
+    if report["status"] == "timed_out":
+        outcome = f"was stopped after {request.command.timeout_seconds:g} seconds"
+        details = "Something hangs, waits for input or takes far too long. Set a time limit if you run it yourself."
+        details += f"\nOutput until then:\n{printed}" if printed else ""
+    else:
+        outcome, details = "failed", f"Output:\n{printed}"
+    if "accept_restored" in report:
+        details += "\nThese tests are given, so your changes to them were undone: " + ", ".join(report["accept_restored"])
     return (
-        f"Verification '{command_id}' failed.\n"
-        f"Output:\n{output_tail}\n"
-        "Fix the cause without modifying the verification check. Reply with the short report."
+        f"Verification '{request.command_id}' {outcome}, so your work is not accepted yet.\n"
+        f"{details}\n"
+        "Fix the cause. If a test you wrote is wrong or cannot pass in this environment, rewrite it so that it still "
+        "checks the behaviour; do not weaken, skip or delete tests to get a pass. Reply with the short report."
     )
 
 
-def _verification_env(command: VerificationCommand) -> dict[str, str]:
+def _verification_env(request: VerifyRequest) -> dict[str, str]:
     """Build a minimal environment with SAFE_PATH and explicitly allowed variables only."""
     env = {
         "PATH": cli.SAFE_PATH,
@@ -147,10 +157,12 @@ def _verification_env(command: VerificationCommand) -> dict[str, str]:
         "FRONTIEREASE_DELEGATION_DEPTH": "1",
         "INFERSPLICE_DELEGATION_DEPTH": "1",
     }
-    for name in command.allow_env:
+    for name in request.command.allow_env:
         value = os.environ.get(name)
         if value is not None:
             env[name] = value
+    if uses_pytest(request):
+        env["PYTEST_ADDOPTS"] = f"{_PYTEST_OUTPUT} {env.get('PYTEST_ADDOPTS', '')}".rstrip()
     return env
 
 
@@ -222,17 +234,35 @@ async def failing_before(request: VerifyRequest, workspace: Path) -> frozenset[s
     return (pytest_output.failed_tests(output) or frozenset()) if exit_code else frozenset()
 
 
+def _named_skips(output: str) -> list[str]:
+    """A few reasons why tests were skipped."""
+    reasons = pytest_output.skip_reasons(output)
+    named = [reason[:200] for reason in reasons[:MAX_SKIP_REASONS]]
+    return [*named, f"and {len(reasons) - len(named)} more"] if len(reasons) > len(named) else named
+
+
 async def run_verification(request: VerifyRequest, workspace: Path, baseline: Baseline = Baseline()) -> dict[str, Any]:
-    """Run the acceptance check. Failures of the baseline are reported separately and, if excused, do not fail it."""
+    """Run the acceptance check. Failures of the baseline are reported separately and, if excused, do not fail it.
+
+    `inconclusive` is a pytest run in which nothing went wrong, but not a single test passed: all were skipped.
+    """
     started = time.perf_counter()
     exit_code, output, status = await _run_command(request, workspace)
+    tests = pytest_output.tally(output) if exit_code is not None and uses_pytest(request) else {}
+    good = "inconclusive" if tests and "passed" not in tests else "passed"
+    ends_well = exit_code == 0 or exit_code == NO_TESTS and "skipped" in tests
     report: dict[str, Any] = {
-        "status": status,
+        "status": good if ends_well else status,
         "command": request.command_id,
         "exit_code": exit_code,
         "duration_ms": round((time.perf_counter() - started) * 1000, 3),
-        "output_tail": tail_output(output, request.command.max_output_bytes),
     }
+    if tests:
+        report["tests"] = tests
+        if reasons := _named_skips(output):
+            report["skip_reasons"] = reasons
+        output = pytest_output.without_skips(output)
+    report["output_tail"] = tail_output(output, request.command.max_output_bytes)
     # Exit code 1 means that all tests ran and some failed; anything else may hide tests that never ran.
     failed = pytest_output.failed_tests(output) if baseline.failed and exit_code == 1 else None
     if failed:
@@ -243,17 +273,39 @@ async def run_verification(request: VerifyRequest, workspace: Path, baseline: Ba
             if len(names) > MAX_REPORTED_FAILURES:
                 report[field + "_total"] = len(names)
         if failed <= baseline.excused and not _COVERAGE_FAILURE.search(output):
-            report["status"] = "passed"
+            report["status"] = good
             report["output_tail"] = tail_output(output, request.command.max_output_bytes, max_lines=1)
     return report
 
 
+class _Printed(CLIStreamCapture):
+    """Keeps what a check prints, because the place where it got stuck shows only there."""
+
+    def __init__(self) -> None:
+        super().__init__("check", "running")
+        self._parts = {"stdout": bytearray(), "stderr": bytearray()}
+
+    def feed(self, stream: Literal["stdout", "stderr"], chunk: bytes) -> None:
+        self._parts[stream] += chunk
+
+    def text(self) -> str:
+        return _joined(*(bytes(part).decode("utf-8", errors="replace") for part in self._parts.values()))
+
+
+def _joined(stdout: str, stderr: str) -> str:
+    return "\n".join(part for part in (stdout.rstrip("\n"), stderr.rstrip("\n")) if part)
+
+
 async def _run_command(request: VerifyRequest, workspace: Path) -> tuple[int | None, str, str]:
-    """Execute one validated verification command inside the workspace without a shell: exit code, output, status."""
+    """Execute one validated verification command inside the workspace without a shell: exit code, output, status.
+
+    A command that was stopped has no exit code, but the output it had until then.
+    """
     command = request.command
     full_argv = [*command.argv, *request.args]
-    env = _verification_env(command)
+    env = _verification_env(request)
     use_bwrap = sys.platform == "linux" and shutil.which("bwrap", path=cli.SAFE_PATH) is not None
+    printed = _Printed()
 
     try:
         if use_bwrap:
@@ -266,6 +318,7 @@ async def _run_command(request: VerifyRequest, workspace: Path) -> tuple[int | N
                     cwd=workspace,
                     env=env,
                     timeout=command.timeout_seconds,
+                    capture=printed,
                 )
         else:
             exit_code, stdout, stderr = await cli._run_process(
@@ -273,8 +326,10 @@ async def _run_command(request: VerifyRequest, workspace: Path) -> tuple[int | N
                 cwd=workspace,
                 env=env,
                 timeout=command.timeout_seconds,
+                capture=printed,
             )
     except BackendError as exc:
-        return None, "", "timed_out" if exc.code == "timeout" else "error"
-    output = "\n".join(part for part in (stdout.rstrip("\n"), stderr.rstrip("\n")) if part)
-    return exit_code, output, "passed" if exit_code == 0 else "failed"
+        if exc.code == "cli_output_limit":  # for example a loop that never ends and prints something every time
+            return None, f"{printed.text()}\nStopped: more than {cli.MAX_OUTPUT_BYTES} bytes of output.", "failed"
+        return None, printed.text(), "timed_out" if exc.code == "timeout" else "error"
+    return exit_code, _joined(stdout, stderr), "passed" if exit_code == 0 else "failed"

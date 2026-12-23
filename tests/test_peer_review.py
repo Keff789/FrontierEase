@@ -15,7 +15,7 @@ from frontierease.errors import BackendError
 from frontierease.jobs import JobManager
 from frontierease.mcp_server import _make_tools
 from frontierease.service import OperationArguments, Service, _review_defects
-from frontierease.telemetry import TelemetryStore
+from frontierease.telemetry import TaskMetrics, TelemetryStore
 
 REVIEW_NOTES = "The acceptance check already passed; report only defects against the spec or clear bugs."
 FIX_INSTRUCTION = "A reviewer found these possible defects."
@@ -229,6 +229,50 @@ async def test_reverification_failure_is_fix_failed(tmp_path: Path, monkeypatch:
     assert len(calls) == 3
 
 
+@pytest.mark.parametrize("still_good", [True, False])
+async def test_a_fix_turn_that_breaks_off_does_not_lose_the_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, still_good: bool
+) -> None:
+    """It was accepted before. The check runs again, for the turn may have left half a change behind."""
+    service, workspace = _make_service(tmp_path)
+
+    def script(call: dict[str, Any]) -> AgentResult:
+        seen.append(call)
+        if len(seen) == 1:
+            (workspace / "a.py").write_text("x\n")
+            return AgentResult("done", "1.0", {"output_tokens": 10}, session_id="s1")
+        if len(seen) == 2:
+            return AgentResult("a.py:1 off by one", "1.0", {"output_tokens": 4}, session_id="r1")
+        raise BackendError("worker_stalled", metrics=TaskMetrics(output_tokens=2))
+
+    seen: list[dict[str, Any]] = []
+    _install(monkeypatch, script)
+    checks = _install_verification(monkeypatch, ["passed", "passed" if still_good else "failed"])
+    res = await _run(service, workspace, peer_review=True, verify={"command": "check"})
+    assert res["ok"] is True and res["result"] == "done" and len(checks) == 2
+    assert res["peer_review"] == {"status": "fix_failed", "defects": 1}
+    assert res["verification"]["status"] == checks[-1] and res["metrics"]["output_tokens"] == 16
+    assert "session_handle" not in res  # nobody knows what the conversation looks like now
+
+
+async def test_a_server_that_closes_during_the_fix_turn_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service, workspace = _make_service(tmp_path)
+
+    def script(call: dict[str, Any]) -> AgentResult:
+        seen.append(call)
+        if len(seen) == 1:
+            (workspace / "a.py").write_text("x\n")
+        if len(seen) == 3:
+            raise BackendError("service_closed")
+        return AgentResult("a.py:1 off by one", "1.0", {}, session_id="s1")
+
+    seen: list[dict[str, Any]] = []
+    _install(monkeypatch, script)
+    checks = _install_verification(monkeypatch, ["passed"])
+    res = await _run(service, workspace, peer_review=True, verify={"command": "check"})
+    assert res["error"]["code"] == "service_closed" and checks == ["passed"]
+
+
 async def test_failing_review_run_keeps_the_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     service, workspace = _make_service(tmp_path)
 
@@ -339,7 +383,7 @@ async def test_no_review_after_a_failed_check(tmp_path: Path, monkeypatch: pytes
 
     calls = _install(monkeypatch, script)
     _install_verification(monkeypatch, ["failed"])
-    res = await _run(service, workspace, peer_review=True, verify={"command": "check"})
+    res = await _run(service, workspace, peer_review=True, verify={"command": "check", "repair_attempts": 0})
     assert res["verification"]["status"] == "failed"
     assert "peer_review" not in res
     assert len(calls) == 1
@@ -361,7 +405,7 @@ async def test_defect_count_is_capped_and_prose_ignored(tmp_path: Path, monkeypa
     seen: list[dict[str, Any]] = []
     calls = _install(monkeypatch, script)
     res = await _run(service, workspace, peer_review=True)
-    assert res["peer_review"] == {"status": "fixed", "defects": 15}
+    assert res["peer_review"] == {"status": "fixed", "defects": 15, "defects_left_out": 3}
     fix_prompt = calls[2]["prompt"]
     assert "a.py:15 problem" in fix_prompt and "a.py:16 problem" not in fix_prompt
     assert "looks good" not in fix_prompt
@@ -399,7 +443,9 @@ def test_delegation_tools_accept_peer_review() -> None:
 
 
 def test_review_defect_counting() -> None:
-    assert _review_defects("  NO DEFECTS \n") == []
-    assert _review_defects("a.py:1 bad\n\nb.py:2 worse\nprose without a colon") == ["a.py:1 bad", "b.py:2 worse"]
+    assert _review_defects("  NO DEFECTS \n") == ([], 0)
+    assert _review_defects("a.py:1 bad\n\nb.py:2 worse\nprose without a colon") == (["a.py:1 bad", "b.py:2 worse"], 0)
     many = [f"a.py:{n} x" for n in range(20)]
-    assert len(_review_defects("\n".join(many))) == 15
+    assert _review_defects("\n".join(many)) == (many[:15], 5)
+    # The reviewer may say itself that there is more.
+    assert _review_defects("\n".join([*many[:15], "7 more defects: in b.py"])) == (many[:15], 7)

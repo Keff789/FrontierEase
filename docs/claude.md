@@ -35,7 +35,7 @@ This was checked with Claude Code 2.1.334 using a temporary profile, a synthetic
 
 ### Template: explore
 
-A read-only template that answers a question about the workspace with `path:line` references. The answer is returned whole (up to 3000 characters) without a report contract.
+A read-only template that answers a question about the workspace with `path:line` references. The answer is returned whole, without a report contract. Beyond 6000 characters it is cut after a line, and the last line says how much is missing; `job_result` with `verbose: true` returns all of it. The same goes for `review`.
 
 ~~~json
 {
@@ -95,7 +95,7 @@ agents:
 
 Off by default. In the XL benchmark it found and fixed defects but doubled the wall time and did not catch missing test files, because it reviews only changed files.
 
-The `peer_review` argument on a delegation (or `AgentConfig.peer_review: true` for all write packages) adds a read-only review session after the acceptance check. The result contains a `peer_review` field: `clean`, `fixed`, `fix_failed`, `skipped`, or `review_failed`.
+The `peer_review` argument on a delegation (or `AgentConfig.peer_review: true` for all write packages) adds a read-only review session after the acceptance check. The result contains a `peer_review` field: `clean`, `fixed`, `fix_failed`, `skipped`, or `review_failed`. `defects` counts the findings the worker was asked to fix, `defects_left_out` those beyond the 15 it can be sent. `fix_failed` means that the fix turn broke off or that the check does not pass after it; `verification` holds the last result.
 
 ~~~json
 {
@@ -124,4 +124,4 @@ agents:
 
 ### Safety: private copy with pi_shell
 
-Agents with `pi_shell: true` always write in a private copy regardless of `isolate` or `workspace_isolation`. Deletions from the copy are applied only for exactly declared file paths; undeclared deletions are reported as `deletions_not_applied`. Pi diagnostics (on failure) list the last 20 tool calls as file paths or first bash words.
+Agents with `pi_shell: true` always write in a private copy regardless of `isolate` or `workspace_isolation`. Deletions from the copy are applied only for exactly declared file paths; undeclared deletions are reported as `deletions_not_applied`. The acceptance check has to pass without the changes that are not applied; if it needs them, `verification.passes_only_with` names them, and repeating the call with its `session_handle` and these files added accepts them. Pi diagnostics (on failure) list the last 20 tool calls as file paths or first bash words.

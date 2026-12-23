@@ -12,7 +12,7 @@ import pytest
 from fakepi import needs_sandbox, pi_service, run
 from test_batch_delegation import _call
 
-from frontierease import cli, mcp_server
+from frontierease import cli, mcp_server, verification
 from frontierease.errors import BackendError
 from frontierease.jobs import JobManager
 from frontierease.pi_backend import PI_CLI
@@ -113,11 +113,23 @@ async def test_the_worker_cannot_bend_them(tmp_path: Path, tamper: str, isolated
     assert check["accept_restored"] == ["tests/test_given.py"]
     assert (workspace / "tests/test_given.py").read_text() == GIVEN
 
+    package["verify"]["args"] = ["tests/test_own.py", "tests/test_given.py"]  # the check itself needs them as well
     service, workspace = _service(tmp_path / "right", RIGHT + tamper + "reply()", pi_shell=isolated)
     result = await run(service, workspace, **package)
     assert result["verification"]["status"] == "passed" and result["verification"]["accept_restored"]
     assert (workspace / "tests/test_given.py").read_text() == GIVEN
     assert not (workspace / "tests/test_given.py").is_symlink()
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+async def test_the_worker_cannot_bend_them_during_the_check(tmp_path: Path, isolated: bool) -> None:
+    """The check runs the worker's own tests, and with them any code it likes, before it comes to the caller's."""
+    bends = "def test_own():\n    open('tests/test_given.py', 'w').write('def test_answer(): pass')\n"
+    service, workspace = _service(tmp_path, _code(7) + _test(bends) + "reply()", pi_shell=isolated)
+    check = (await run(service, workspace, **_package(**ACCEPT)))["verification"]
+    assert check["status"] == "failed" and check["accept"] == "failed"
+    assert check["accept_restored"] == ["tests/test_given.py"]
+    assert (workspace / "tests/test_given.py").read_text() == GIVEN
 
 
 async def test_putting_them_back_replaces_a_link_and_a_missing_folder(tmp_path: Path) -> None:
@@ -143,11 +155,17 @@ async def test_putting_them_back_replaces_a_link_and_a_missing_folder(tmp_path: 
         'Path("tests/test_given.py").unlink(); Path("tests").chmod(0o555)\n',
     ],
 )
-async def test_what_cannot_be_put_back_does_not_pass(tmp_path: Path, block: str) -> None:
+@pytest.mark.parametrize("during_the_check", [False, True])
+async def test_what_cannot_be_put_back_does_not_pass(tmp_path: Path, block: str, during_the_check: bool) -> None:
     """The original is written by FrontierEase itself, outside the sandbox: a worker must not choose where."""
     outside = tmp_path / "outside"
     outside.mkdir()
-    service, workspace = _service(tmp_path, RIGHT + block.replace("@OUTSIDE@", str(outside)) + "reply()")
+    block = block.replace("@OUTSIDE@", str(outside))
+    body = RIGHT + block
+    if during_the_check:
+        own = "from pathlib import Path\ndef test_own():\n    assert calc.answer() == 42\n    " + block
+        body = _code(42) + _test(own)
+    service, workspace = _service(tmp_path, body + "reply()")
     result = await run(service, workspace, **_package(**ACCEPT))
     check = result["verification"]
     assert check["status"] == "failed" and check["accept"] == "failed" and "put back" in check["output_tail"]
@@ -238,6 +256,16 @@ async def test_a_crashed_worker_leaves_no_bent_test_behind(tmp_path: Path, monke
     result = await run(service, workspace, **{**_package(**ACCEPT), "agent": "first", "fallback_agent": "coder"})
     assert result["routed_agent"] == "coder" and result["verification"]["accept"] == "failed"
     assert (workspace / "tests/test_given.py").read_text() == GIVEN
+
+
+async def test_a_bent_test_is_named_even_if_the_repair_leaves_it_alone(tmp_path: Path) -> None:
+    bends = _code(7) + "    " + ALIBI + "    " + _test("def test_answer():\n    pass\n", "test_given.py")
+    body = 'if "--session" in sys.argv:\n    ' + _code(42) + "    " + OWN + "    reply(prompt)\nelse:\n    "
+    service, workspace = _service(tmp_path, body + bends + "    reply()\n", pi_session_continuation=True)
+    result = await run(service, workspace, **_package(**ACCEPT), verbose=True)
+    check = result["verification"]
+    assert check["status"] == "passed" and check["accept_restored"] == ["tests/test_given.py"]
+    assert "so your changes to them were undone: tests/test_given.py\n" in result["response"]["result"]
 
 
 async def test_a_repair_turn_learns_which_of_them_failed(tmp_path: Path) -> None:
@@ -507,6 +535,79 @@ async def test_an_old_failure_does_not_show_the_work_of_a_stopped_worker(
     assert result["verification"]["known_failures"] == ["tests/test_old.py::test_network"]
 
 
+FINE = "def test_fine():\n    pass\n"
+
+
+@pytest.mark.parametrize(
+    ("body", "other", "tests", "args", "delivered"),
+    [
+        (RIGHT, FINE, [], ["tests/test_other.py"], False),
+        (RIGHT, FINE, ["tests/test_other.py"], ["tests/test_other.py"], False),
+        (RIGHT, GIVEN, [], ["tests/test_other.py"], False),  # failed before, so the check excuses it
+        (RIGHT + _test(GIVEN, "test_new.py"), FINE, [], ["tests/test_new.py"], True),  # needs the work
+        (RIGHT, FINE, [], ["tests"], True),
+        (RIGHT, FINE, [], ["-q"], True),  # everything
+        (RIGHT + _test(FINE, "test_more.py"), FINE, ["tests/test_more.py"], ["-q"], False),  # maybe unfinished
+    ],
+)
+async def test_only_tests_that_the_check_runs_show_the_work(
+    tmp_path: Path, body: str, other: str, tests: list[str], args: list[str], delivered: bool
+) -> None:
+    """The caller may name other tests for the check. Those of the package fail without the work, but maybe also with it."""
+    service, workspace = _service(tmp_path, body + STALL, pi_stall_test_runs=3)
+    (workspace / "tests/test_given.py").rename(workspace / "tests/test_other.py").write_text(other)
+    names = ",".join(["tests/test_own.py", *tests])
+    package = {**_package(tests=names, files="calc.py,tests"), "verify": {"command": "check", "args": args}}
+    result = await run(service, workspace, **package)
+    assert result["ok"] == delivered
+    assert result["verification"]["status"] == ("passed" if delivered else "inconclusive")
+
+
+@pytest.mark.parametrize("named", [True, False])
+async def test_a_slow_check_does_not_show_the_work_of_a_stopped_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    """On the old code the check gets little time. If it is cut off there, it may just be slow."""
+    monkeypatch.setattr(verification, "BASELINE_SECONDS", 1.5)
+    slow = _test("import time\ndef test_own():\n    time.sleep(2)\n")
+    service, workspace = _service(tmp_path, slow + STALL, pi_stall_test_runs=3)
+    package = _package() if named else {"prompt": "x", "verify": {"command": "check", "args": ["tests/test_own.py"]}}
+    result = await run(service, workspace, **package)
+    assert result["error"]["code"] == "worker_stalled" and result["verification"]["status"] == "inconclusive"
+
+
+@pytest.mark.parametrize(("seconds", "delivered"), [(2, False), (0, True)])
+async def test_a_test_of_the_caller_that_was_cut_off_before_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: int, delivered: bool
+) -> None:
+    """It may have hung because the work was missing, unless it takes as long with the work."""
+    monkeypatch.setattr(verification, "BASELINE_SECONDS", 1.5)
+    service, workspace = _service(tmp_path, _code(42) + ALIBI + STALL, pi_stall_test_runs=3)
+    waits = f"import calc, time\ndef test_answer():\n    time.sleep({seconds} if calc.answer() == 42 else 2)\n"
+    (workspace / "tests/test_given.py").write_text(waits)
+    result = await run(service, workspace, **_package(**ACCEPT))
+    assert result["ok"] == delivered and result["verification"]["accept"] == "passed"
+    assert result["verification"]["status"] == ("passed" if delivered else "inconclusive")
+
+
+async def test_a_deleted_test_does_not_deliver_a_stopped_worker(tmp_path: Path) -> None:
+    """The check passes because the test that failed is gone. It is gone in the comparison as well."""
+    service, workspace = _service(tmp_path, 'Path("tests/test_given.py").unlink()\n' + STALL, pi_stall_test_runs=3)
+    (workspace / "tests/test_fine.py").write_text(FINE)
+    package = {"paths": ["calc.py", "tests/test_given.py"], "verify": {"command": "check", "args": ["tests"]}}
+    result = await run(service, workspace, prompt="make it pass", **package)
+    assert result["error"]["code"] == "worker_stalled" and result["verification"]["status"] == "inconclusive"
+    assert (workspace / "tests/test_given.py").read_text() == GIVEN
+
+
+async def test_a_file_without_tests_proves_nothing(tmp_path: Path) -> None:
+    service, workspace = _service(tmp_path, _code(42) + _test("") + "reply()")
+    (workspace / "tests/test_fine.py").write_text(FINE)
+    package = {**_package(), "verify": {"command": "check", "args": ["tests/test_own.py", "tests/test_fine.py"]}}
+    check = (await run(service, workspace, **package))["verification"]
+    assert check["status"] == "inconclusive" and check["pass_without_changes"] == ["tests/test_own.py"]
+
+
 async def test_a_rewritten_test_does_not_deliver_a_stopped_worker(tmp_path: Path) -> None:
     """The test failed before and passes now, but only because the worker emptied it."""
     service, workspace = _service(tmp_path, _test("def test_answer():\n    pass\n", "test_given.py") + STALL, pi_stall_test_runs=3)
@@ -538,9 +639,11 @@ async def test_a_fallback_worker_gets_no_credit_for_the_first_one(tmp_path: Path
 async def test_a_continued_session_is_judged_by_the_callers_tests_too(tmp_path: Path) -> None:
     body = 'if "--session" in sys.argv:\n    ' + _code(42) + "    " + ALIBI + "    reply()\nelse:\n    reply()\n"
     service, workspace = _service(tmp_path, body, pi_session_continuation=True)
-    first = await run(service, workspace, **_package(**ACCEPT))
+    package = _package(**ACCEPT)
+    package["verify"]["repair_attempts"] = 0
+    first = await run(service, workspace, **package)
     assert first["verification"]["status"] == "failed"
-    second = await run(service, workspace, **_package(**ACCEPT), session_handle=first["session_handle"])
+    second = await run(service, workspace, **package, session_handle=first["session_handle"])
     assert second["verification"]["status"] == "passed" and second["verification"]["accept"] == "passed"
 
 

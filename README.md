@@ -89,9 +89,9 @@ flowchart TD
 
 **Safety**
 - Private workspace copies under `.frontierease-jobs/` for isolated write packages; changes apply only to files unchanged since the start.
-- Server-side acceptance checks (`verify`) with bounded output, optional repair attempt and `verification_status` telemetry.
-- Tests the caller wrote (`accept`) decide in their original version; worker tests that pass without the work are named.
-- Declared `paths` scope write packages; out-of-scope changes are reported as `outside_paths`, conflicts as `conflicts`, and deletions apply only for exactly named files.
+- Server-side acceptance checks (`verify`) with bounded output, one repair turn by the same worker after a failed check, and `verification_status` telemetry.
+- Tests the caller wrote (`accept`) decide in their original version; worker tests that pass without the work, or that never ran, are named.
+- Declared `paths` scope write packages; out-of-scope changes are reported as `outside_paths` and must not be needed for the check, conflicts are reported as `conflicts`, and deletions apply only for exactly named files.
 - Data policy: `allow_external`, `confidential` and operator-approved external agents (`external_approved`); local routes require loopback addresses.
 
 **Observability**
@@ -168,7 +168,7 @@ Wait for the returned `job_id` with one `wait_jobs` call. The `feature` template
 | [Contributing](CONTRIBUTING.md) | Contribution workflow and project standards. |
 | [Security policy](SECURITY.md) | Security reporting and handling policy. |
 | [Coding agent instructions](AGENTS.md) | Instructions for human and AI-assisted changes. |
-| [Changelog](CHANGELOG.md) | Released user-visible changes from 0.1.0 to 0.9.0. |
+| [Changelog](CHANGELOG.md) | Released user-visible changes from 0.1.0 to 0.10.0. |
 
 ## Status
 

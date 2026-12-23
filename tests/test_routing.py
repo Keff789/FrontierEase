@@ -205,6 +205,52 @@ async def test_output_limit_is_continued_once_in_the_same_session(tmp_path: Path
     assert result["metrics"]["output_tokens"] == 120
 
 
+def _cut_replies(monkeypatch: pytest.MonkeyPatch, seconds: float, *endings: AgentResult | BackendError) -> list[float]:
+    """Every turn takes so many seconds and ends as given; returns the time limits the turns got."""
+    clock, limits = [0.0], []
+
+    async def runner(agent, prompt, workspace, write, model, timeout, **kwargs):
+        limits.append(timeout)
+        clock[0] += seconds
+        ending = endings[len(limits) - 1]
+        if isinstance(ending, BackendError):
+            raise ending
+        return ending
+
+    monkeypatch.setattr("frontierease.cli.run_agent", runner)
+    monkeypatch.setattr("frontierease.service.time.perf_counter", lambda: clock[0])
+    return limits
+
+
+def _cut(output_tokens: int) -> BackendError:
+    return BackendError("output_limit", metrics=TaskMetrics(output_tokens=output_tokens), session_id=SESSION)
+
+
+@pytest.mark.parametrize(
+    ("last", "code", "tokens"),
+    [
+        (AgentResult("finished", "1.2.21", {"output_tokens": 20}, session_id=SESSION), None, 120),
+        (_cut(20), "output_limit", 120),
+        (BackendError("timeout"), "task_timeout", 100),
+    ],
+)
+async def test_both_parts_of_a_cut_reply_share_the_time_and_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, last: AgentResult | BackendError, code: str | None, tokens: int
+) -> None:
+    service = _service(tmp_path, continuation=True)
+    limits = _cut_replies(monkeypatch, 50, _cut(100), last)
+    result = await service.execute("delegate", {"agent": "strong", "workspace": str(tmp_path), "prompt": "big"})
+    assert limits == [120, 70] and (result.get("error") or {}).get("code") == code
+    assert result["metrics"]["output_tokens"] == tokens
+
+
+async def test_no_continuation_without_time_left(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _service(tmp_path, continuation=True)
+    limits = _cut_replies(monkeypatch, 120, _cut(100))
+    result = await service.execute("delegate", {"agent": "strong", "workspace": str(tmp_path), "prompt": "big"})
+    assert limits == [120] and result["error"]["code"] == "output_limit"
+
+
 def test_tool_schema_offers_auto_only_with_a_pool() -> None:
     from frontierease.mcp_server import _make_tools
 

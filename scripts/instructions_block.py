@@ -34,8 +34,8 @@ _BODY_TEMPLATE = (
     "notes only for what the spec lacks) and always a verify check. One wait_jobs call per wave. Never "
     "poll.\n\n"
     "Verify with the deterministic acceptance check (tests, validator, type check) and the diff; read files only "
-    "where a check fails and never redo the worker's work. On a failed check send the failure once to the same "
-    "worker (session_handle) before correcting it yourself; escalate after two failed corrections. No recursive "
+    "where a check fails and never redo the worker's work. FrontierEase sends a failed check back to the worker "
+    "once, so do not; correct what still fails yourself and escalate after two failed corrections. No recursive "
     "delegation or uncontrolled retries. After substantial delegated work call review_task once (initial "
     "quality, who corrected, test result); a missing review is not success. Unknown usage stays unknown.\n"
 )
