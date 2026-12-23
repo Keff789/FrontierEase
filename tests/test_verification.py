@@ -172,19 +172,21 @@ async def test_verification_failed_excludes_output_from_telemetry(
 
 
 @pytest.mark.parametrize(
-    ("script", "seconds", "status", "tail"),
+    ("script", "seconds", "status", "shown", "end"),
     [
-        ("import time; print('at step 3', flush=True); time.sleep(60)", 5, "timed_out", "at step 3"),
-        ("while True: print('again')", 60, "failed", "again\nStopped: more than 2097152 bytes of output."),
+        ("import time; print('at step 3', flush=True); time.sleep(60)", 5, "timed_out", "at step 3", "at step 3"),
+        # The limit may cut the last line anywhere.
+        ("while True: print('again')", 60, "failed", "again\nagain\n", "\nStopped: more than 2097152 bytes of output."),
     ],
 )
 async def test_a_stopped_check_shows_how_far_it_came(
-    tmp_path: Path, script: str, seconds: int, status: str, tail: str
+    tmp_path: Path, script: str, seconds: int, status: str, shown: str, end: str
 ) -> None:
     command = {"argv": [_python_bin(), "-c", script], "timeout_seconds": seconds}
     service, workspace = _make_service(tmp_path, verification_commands={"check": command})
     report = await run_verification(validate_verification({"command": "check"}, service.config, workspace), workspace)
-    assert report["status"] == status and report["exit_code"] is None and report["output_tail"].endswith(tail)
+    assert report["status"] == status and report["exit_code"] is None
+    assert shown in report["output_tail"] and report["output_tail"].endswith(end)
 
 
 async def test_verification_timeout_kills_child_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
