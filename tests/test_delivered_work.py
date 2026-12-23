@@ -76,6 +76,23 @@ async def test_a_check_must_not_need_more_than_the_package(tmp_path: Path, kind:
     assert not (workspace / ISOLATION_DIR).exists()
 
 
+@pytest.mark.parametrize("exists", [False, True])
+async def test_a_test_file_nobody_has_written_yet_belongs_to_the_package(tmp_path: Path, exists: bool) -> None:
+    """Even if the caller forgot to list it. One that exists is only there to pass."""
+    service, workspace = _service(tmp_path, _code(42) + OWN + "reply()")
+    if exists:
+        (workspace / TEST_FILE).write_text("def test_own():\n    assert 0\n")
+    # A name that leads elsewhere is nothing to write, but no reason to refuse the package either.
+    package = _package(files="calc.py", tests=f"{TEST_FILE}::test_own ../elsewhere/test_x.py")
+    package["verify"]["args"] = [TEST_FILE]
+    result = await run(service, workspace, **package)
+    if exists:
+        assert result["verification"]["passes_only_with"] == result["outside_paths"] == [TEST_FILE]
+    else:
+        assert result["verification"]["status"] == "passed" and result["isolation"] == {"applied": 2}
+        assert "42" in (workspace / TEST_FILE).read_text() and "outside_paths" not in result
+
+
 async def test_changes_the_check_does_not_need_are_only_reported(tmp_path: Path) -> None:
     more = 'Path("notes.txt").write_text("x")\n' + _test("def test_more():\n    pass\n", "test_more.py")
     service, workspace = _service(tmp_path, _code(42) + OWN + more + "reply()")

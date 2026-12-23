@@ -67,6 +67,7 @@ from .templates import ACCEPT, apply_template, render_template, resolve_template
 from .verification import (
     VerifyRequest,
     build_repair_prompt,
+    names_tests,
     supports_session_continuation,
     validate_verification,
 )
@@ -603,6 +604,16 @@ class Service:
         template = self.templates.get(str(args.get("template")))
         value = (args.get("vars") or {}).get(variable) if template and variable in template.variables else None
         return value if isinstance(value, str) else None
+
+    def _package_files(self, args: Mapping[str, Any], workspace: Path, write: bool) -> tuple[Path, ...] | None:
+        """What this package may change; with declared files also the tests it has to make pass, unless they exist."""
+        paths = resolve_declared_paths(args.get("paths"), workspace, write)
+        if paths is None:
+            return None
+        names = filter(names_tests, split_values(self._package_tests(args, "tests") or ""))
+        tests = {(workspace / name.split("::", 1)[0]).resolve(strict=False) for name in names}
+        new = {path for path in tests if path.is_relative_to(workspace) and not path.exists()}
+        return tuple(sorted({*paths, *new}))
 
     def _given_tests(
         self, args: Mapping[str, Any], request: VerifyRequest | None, workspace: Path
@@ -1199,7 +1210,7 @@ class Service:
             if args.get("verify") is not None
             else None
         )
-        paths = resolve_declared_paths(args.get("paths"), workspace, write)
+        paths = self._package_files(args, workspace, write)
         # A call's peer_review overrides the agent profile; the profile turns it on for every write package.
         peer_review_enabled = bool(args["peer_review"]) if "peer_review" in args else agent.peer_review
         async with self._admit(limits, workspace, write, provider=model.provider, paths=paths):
