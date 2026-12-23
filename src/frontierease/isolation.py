@@ -48,6 +48,8 @@ class EarlierWork:
     copy: IsolatedCopy
     changes: tuple[FileChange, ...] = ()
     base_hashes: Mapping[str, str] = field(default_factory=dict)
+    # Tests that failed before any of this work was done.
+    failed_before: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -139,6 +141,41 @@ def restore_original(workspace: Path, path: str, original: tuple[bytes, int]) ->
     return True
 
 
+def in_scope(workspace: Path, path: str, paths: tuple[Path, ...] | None) -> bool:
+    """Whether a package may change this file; without declared paths it may change all of them."""
+    target = workspace / path
+    return paths is None or any(target == item or target.is_relative_to(item) for item in paths)
+
+
+def may_delete(workspace: Path, path: str, paths: tuple[Path, ...] | None) -> bool:
+    """Whether a deletion reaches the workspace: only if the package declares exactly this file.
+
+    A declared folder is not enough, and without declared paths nothing is deleted.
+    """
+    return paths is not None and (workspace / path).resolve(strict=False) in paths
+
+
+def stays_behind(workspace: Path, change: FileChange, paths: tuple[Path, ...] | None) -> bool:
+    """Whether a change in a private copy does not reach the workspace."""
+    if change.status == "deleted" and not may_delete(workspace, change.path, paths):
+        return True
+    return not in_scope(workspace, change.path, paths)
+
+
+def take_back(folder: Path, workspace: Path, changes: Iterable[FileChange]) -> bool:
+    """Give the files of these changes in `folder` the state they have in the workspace; whether that was possible."""
+    try:
+        for change in changes:
+            original = read_original(workspace, change.path)
+            if original is None:
+                (folder / change.path).unlink(missing_ok=True)
+            elif restore_original(folder, change.path, original) is None:
+                return False
+    except OSError:
+        return False
+    return True
+
+
 def _copy_tree(src: Path, dst: Path, counters: list[int], max_files: int, max_bytes: int) -> None:
     with os.scandir(src) as entries:
         for entry in entries:
@@ -168,10 +205,11 @@ def create_copy(
     workspace: Path,
     job_id: str,
     *,
+    source: Path | None = None,
     max_files: int = MAX_COPY_FILES,
     max_bytes: int = MAX_COPY_BYTES,
 ) -> IsolatedCopy:
-    """Create a private, bounded copy of ``workspace`` for one job."""
+    """Create a private, bounded copy of ``workspace`` for one job, or of ``source``, an earlier copy of it."""
     if _JOB_ID_PATTERN.fullmatch(job_id) is None:
         raise ValueError(f"invalid job_id: {job_id!r}")
     resolved = workspace.resolve()
@@ -186,7 +224,7 @@ def create_copy(
     try:
         copy_path.mkdir()
         os.chmod(copy_path, stat.S_IMODE(resolved.stat().st_mode))
-        _copy_tree(resolved, copy_path, [0, 0], max_files, max_bytes)
+        _copy_tree(source or resolved, copy_path, [0, 0], max_files, max_bytes)
     except IsolationError:
         shutil.rmtree(copy_path, ignore_errors=True)
         raise

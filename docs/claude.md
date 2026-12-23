@@ -124,4 +124,4 @@ agents:
 
 ### Safety: private copy with pi_shell
 
-Agents with `pi_shell: true` always write in a private copy regardless of `isolate` or `workspace_isolation`. Deletions from the copy are applied only for exactly declared file paths; undeclared deletions are reported as `deletions_not_applied`. Pi diagnostics (on failure) list the last 20 tool calls as file paths or first bash words.
+Agents with `pi_shell: true` always write in a private copy regardless of `isolate` or `workspace_isolation`. Deletions from the copy are applied only for exactly declared file paths; undeclared deletions are reported as `deletions_not_applied`. The acceptance check has to pass without the changes that are not applied; if it needs them, `verification.passes_only_with` names them, and repeating the call with its `session_handle` and these files added accepts them. Pi diagnostics (on failure) list the last 20 tool calls as file paths or first bash words.

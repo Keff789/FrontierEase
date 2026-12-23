@@ -133,6 +133,38 @@ async def test_the_callers_tests_are_judged_without_the_earlier_work(tmp_path: P
     assert second["verification"]["status"] == "passed" and "pass_without_changes" not in second["verification"]
 
 
+@pytest.mark.parametrize("since", [False, True])
+async def test_failures_from_before_the_first_turn_stay_excused(tmp_path: Path, since: bool) -> None:
+    """Only those: what fails since then may be the fault of the session."""
+    service, workspace = _service(tmp_path)
+    others = workspace / "tests/test_old.py"
+    others.write_text("def test_broken():\n    assert 0\n")
+    verify = {**PACKAGE["verify"], "args": ["tests/test_new.py", "tests/test_old.py"]}
+    first = await run(service, workspace, **{**PACKAGE, "verify": verify})
+    assert first["verification"]["status"] == "failed" and not (workspace / "new.py").exists()
+    if since:
+        others.write_text(others.read_text() + "def test_since():\n    assert 0\n")
+    second, seen = await _go_on(service, workspace, first, verify=verify)
+    check = second["verification"]
+    assert check["known_failures"] == ["tests/test_old.py::test_broken"]
+    assert "acceptance check does not count them: tests/test_old.py::test_broken." in seen[-1]
+    if since:
+        assert check["status"] == "failed" and check["new_failures"] == ["tests/test_old.py::test_since"]
+    else:
+        assert check["status"] == "passed" and (workspace / "new.py").read_text() == "42"
+
+
+async def test_old_failures_are_named_even_if_nothing_is_excused(tmp_path: Path) -> None:
+    """The calls do not say which tests they have to make pass, so the caller has to know why the check fails."""
+    service, workspace = _service(tmp_path)
+    (workspace / "tests/test_old.py").write_text("def test_broken():\n    assert 0\n")
+    package = {"prompt": "do it", "verify": {**PACKAGE["verify"], "args": ["tests"]}}
+    first = await run(service, workspace, **package)
+    check = (await run(service, workspace, **package, session_handle=first["session_handle"]))["verification"]
+    assert check["status"] == "failed" and check["known_failures"] == ["tests/test_old.py::test_broken"]
+    assert "new_failures" not in check
+
+
 async def test_unfinished_work_stays_private_without_being_asked_again(tmp_path: Path) -> None:
     """The second call does not repeat `isolate`; working in the shared workspace would lose the files."""
     service, workspace = _service(tmp_path, pi_shell=False)

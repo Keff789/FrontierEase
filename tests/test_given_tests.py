@@ -557,7 +557,7 @@ async def test_only_tests_that_the_check_runs_show_the_work(
     service, workspace = _service(tmp_path, body + STALL, pi_stall_test_runs=3)
     (workspace / "tests/test_given.py").rename(workspace / "tests/test_other.py").write_text(other)
     names = ",".join(["tests/test_own.py", *tests])
-    package = {**_package(tests=names, files=f"calc.py,{names}"), "verify": {"command": "check", "args": args}}
+    package = {**_package(tests=names, files="calc.py,tests"), "verify": {"command": "check", "args": args}}
     result = await run(service, workspace, **package)
     assert result["ok"] == delivered
     assert result["verification"]["status"] == ("passed" if delivered else "inconclusive")

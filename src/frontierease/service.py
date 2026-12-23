@@ -59,6 +59,8 @@ from .isolation import (
     apply_changes,
     continue_copy,
     create_copy,
+    in_scope,
+    may_delete,
     remove_copy,
 )
 from .templates import ACCEPT, apply_template, render_template, resolve_templates, split_values
@@ -179,9 +181,13 @@ def resolve_declared_paths(raw: Any, workspace: Path, write: bool) -> tuple[Path
     return tuple(sorted(set(resolved)))
 
 
-def _in_scope(workspace: Path, relative: str, paths: tuple[Path, ...]) -> bool:
-    target = workspace / relative
-    return any(target == path or target.is_relative_to(path) for path in paths)
+def _worker_can_fix(check: Mapping[str, Any]) -> bool:
+    """Whether the check speaks against the work itself.
+
+    Work that passes only with changes outside the package does not get better by another turn or another worker: it is
+    up to the caller to allow them.
+    """
+    return check.get("status") in _REJECTED and "passes_only_with" not in check
 
 
 class FeedbackArguments(TypedDict, total=False):
@@ -899,7 +905,7 @@ class Service:
             error = result.get("error", {}).get("code") if not result.get("ok") else None
             verification = result.get("verification")
             check: dict[str, Any] = verification if isinstance(verification, dict) else {}
-            failed_check = check.get("status") in _REJECTED
+            failed_check = _worker_can_fix(check)
             if (result.get("ok") and not failed_check) or error in _NO_FALLBACK:
                 return result
             if error not in _NEVER_STARTED and escalations >= _MAX_ESCALATIONS:
@@ -1357,7 +1363,10 @@ class Service:
             try:
                 notes = [_lost_note(lost)]
                 if acceptance is not None and write:
-                    await acceptance.prepare(continued=args.get("session_handle") is not None)
+                    await acceptance.prepare(
+                        continued=continuation is not None,
+                        failed_before=earlier.failed_before if earlier is not None else frozenset(),
+                    )
                     notes.append(acceptance.note)
                     started = time.perf_counter()
                 noted = "\n\n".join([prompt, *filter(None, notes)])
@@ -1379,7 +1388,7 @@ class Service:
                 if verify_req is not None and acceptance is not None:
                     await _check()
                     if (
-                        checked["status"] in _REJECTED
+                        _worker_can_fix(checked)
                         and write
                         and verify_req.repair_attempts
                         and handle is not None  # the worker can continue its session
@@ -1436,7 +1445,7 @@ class Service:
                                 review_files = [
                                     item.path
                                     for item in reviewed.files
-                                    if paths is None or _in_scope(workspace, item.path, paths)
+                                    if in_scope(workspace, item.path, paths)
                                 ][:MAX_REVIEW_FILES]
                     if not review_files:
                         peer["status"] = "skipped"
@@ -1521,7 +1530,11 @@ class Service:
                             )
                             changes_out["isolation"] = isolation
                             self._remember_work(
-                                handle, copy, before_snapshot, change_set.files if "kept" in isolation else ()
+                                handle,
+                                copy,
+                                before_snapshot,
+                                change_set.files if "kept" in isolation else (),
+                                failed_before=acceptance.baseline.failed if acceptance is not None else frozenset(),
                             )
                         elif self.config.workspace_group_writable and change_set.files:
                             await asyncio.to_thread(_make_group_writable, workspace, change_set.files)
@@ -1529,7 +1542,7 @@ class Service:
                         if paths is not None and change_set.files is not None:
                             # Concurrent packages share the workspace: report only this package's paths
                             # as its changes, and name the rest without attributing them.
-                            inside = tuple(item for item in change_set.files if _in_scope(workspace, item.path, paths))
+                            inside = tuple(item for item in change_set.files if in_scope(workspace, item.path, paths))
                             outside = sorted(item.path for item in change_set.files if item not in inside)
                             change_set = replace(change_set, files=inside, total_files=len(inside))
                         changes_out.update(change_set.to_dict())
@@ -1546,11 +1559,17 @@ class Service:
                         self._discard_native_state(data_directory)
 
     def _remember_work(
-        self, handle: str | None, copy: IsolatedCopy, before: Any, left: tuple[Any, ...]
+        self,
+        handle: str | None,
+        copy: IsolatedCopy,
+        before: Any,
+        left: tuple[Any, ...],
+        *,
+        failed_before: frozenset[str],
     ) -> None:
         """Keep what stayed in a private copy at hand for the next turn of the session or the next worker."""
         base = {item.path: before.files[item.path].sha256 for item in left if item.path in before.files}
-        work = EarlierWork(copy, left, base)
+        work = EarlierWork(copy, left, base, failed_before)
         if handle is not None and handle in self._sessions:
             self._sessions[handle] = replace(self._sessions[handle], earlier=work)
         next_worker = _left_behind.get()
@@ -1572,18 +1591,14 @@ class Service:
             # Failed or unchecked work stays out of the shared workspace; the copy remains for the caller.
             return {"mode": "copy", "applied": [], "conflicts": [], "skipped": [], "kept": relative}
         workspace = copy.workspace
-
-        def allowed(path: str) -> bool:
-            return paths is None or _in_scope(workspace, path, paths)
-
-        def deletion_allowed(path: str) -> bool:
-            # A deletion reaches the workspace only when the package declared exactly that file path;
-            # a declared directory is not enough, and without declared paths nothing is deleted.
-            return paths is not None and (workspace / path).resolve(strict=False) in paths
-
         base = {path: entry.sha256 for path, entry in (before.files or {}).items()}
         result = await asyncio.to_thread(
-            apply_changes, copy, files, base, allowed=allowed, deletion_allowed=deletion_allowed
+            apply_changes,
+            copy,
+            files,
+            base,
+            allowed=lambda path: in_scope(workspace, path, paths),
+            deletion_allowed=lambda path: may_delete(workspace, path, paths),
         )
         report: dict[str, Any] = {"mode": "copy", **result.to_dict()}
         if result.deletions_not_applied:
