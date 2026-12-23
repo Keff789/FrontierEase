@@ -93,6 +93,15 @@ async def test_a_test_file_nobody_has_written_yet_belongs_to_the_package(tmp_pat
         assert "42" in (workspace / TEST_FILE).read_text() and "outside_paths" not in result
 
 
+async def test_a_description_of_the_tests_names_no_file(tmp_path: Path) -> None:
+    """Otherwise finished work of a stopped worker would seem to lack the files `all`, `of` and `them`."""
+    service, workspace = _service(tmp_path, _code(42) + STALL, pi_stall_test_runs=3)
+    package = _package(files="calc.py", tests="all of them")
+    package["verify"]["args"] = ["tests/test_given.py"]
+    result = await run(service, workspace, **package)
+    assert result["ok"] and result["verification"]["worker_stopped"] == "worker_stalled"
+
+
 async def test_changes_the_check_does_not_need_are_only_reported(tmp_path: Path) -> None:
     more = 'Path("notes.txt").write_text("x")\n' + _test("def test_more():\n    pass\n", "test_more.py")
     service, workspace = _service(tmp_path, _code(42) + OWN + more + "reply()")
